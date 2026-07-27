@@ -468,6 +468,7 @@ app.on('will-quit', () => {
 })
 
 // IPC: 할일 CRUD
+ipcMain.handle('tasks:get', (_, id) => db.getTask(id))
 ipcMain.handle('tasks:getByDate', (_, date) => db.getTasksByDate(date))
 ipcMain.handle('tasks:getByMonth', (_, year, month) => db.getTasksByMonth(year, month))
 ipcMain.handle('tasks:getByWeek', (_, startDate, endDate) => db.getTasksByRange(startDate, endDate))
@@ -571,6 +572,9 @@ ipcMain.handle('tasks:getPool', (_, poolKey) => db.getPoolTasks(poolKey))
 // IPC: 메모장 (레거시 단일 메모 — 호환성 유지. 신규 UI는 notes:* 사용)
 ipcMain.handle('memo:get', () => db.getSetting('memo') || '')
 ipcMain.handle('memo:set', (_, text) => { db.setSetting('memo', text); return true })
+
+// IPC: 전역 검색 (Ctrl+K 커맨드 팔레트)
+ipcMain.handle('search:all', (_, query, options) => db.searchAll(query, options || {}))
 
 // IPC: 메모 노트 (N개 관리)
 ipcMain.handle('notes:list', () => db.listNotes())

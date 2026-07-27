@@ -12,6 +12,7 @@ import LoginView from './views/LoginView'
 import TaskModal from './components/TaskModal'
 import StickerPopup from './components/StickerPopup'
 import SettingsModal from './components/SettingsModal'
+import CommandPalette from './components/CommandPalette'
 import UserMenu from './components/UserMenu'
 import SyncStatusBadge from './components/SyncStatusBadge'
 import ReminderToastContainer, { playFunSound } from './components/ReminderToast'
@@ -64,6 +65,7 @@ function MainApp({ user }) {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [toasts, setToasts] = useState([])
   const [envInfo, setEnvInfo] = useState({ isDev: false, dbPath: '' })
+  const [paletteOpen, setPaletteOpen] = useState(false)
   // 검색 팔레트에서 노트를 고르면 '메모' 뷰가 이 id를 소비해 해당 노트를 연다.
   const [pendingNoteId, setPendingNoteId] = useState(null)
 
@@ -111,9 +113,35 @@ function MainApp({ user }) {
     }
   }, [])
 
+  // 검색 결과 → 해당 항목으로 이동
+  const handleSearchTask = useCallback(async (hit) => {
+    // 검색 결과는 목록용 축약본이라 편집 모달에 필요한 전체 필드를 다시 읽는다.
+    const full = await window.api.tasks.get(hit.id)
+    if (hit.date) setCurrentDate(new Date(hit.date + 'T00:00:00'))
+    setView('일별')
+    if (full) openEditModal(full)
+  }, [openEditModal])
+
+  const handleSearchDate = useCallback((dateStr) => {
+    if (dateStr) setCurrentDate(new Date(dateStr + 'T00:00:00'))
+    setView('일별')
+  }, [])
+
+  const handleSearchNote = useCallback((noteId) => {
+    setPendingNoteId(noteId)
+    setView('메모')
+  }, [])
+
   // 전역 키보드 단축키
   useEffect(() => {
     const handler = (e) => {
+      // 팔레트가 열려 있으면 자체 keydown이 처리한다 (Esc/↑↓/Enter)
+      if (paletteOpen) return
+      if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) {
+        e.preventDefault()
+        setPaletteOpen(true)
+        return
+      }
       if (modalOpen) return
       if ((e.ctrlKey || e.metaKey) && e.key === 'n') {
         e.preventDefault()
@@ -123,7 +151,7 @@ function MainApp({ user }) {
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [modalOpen, currentDate, openAddModal])
+  }, [modalOpen, paletteOpen, currentDate, openAddModal])
 
   return (
     <div className="flex flex-col h-screen bg-slate-50 dark:bg-slate-900">
@@ -181,6 +209,13 @@ function MainApp({ user }) {
         >
           <span className="text-sm leading-none">+</span>
           <span className="hidden lg:inline">추가</span>
+        </button>
+        <button
+          onClick={() => setPaletteOpen(true)}
+          className="w-8 h-8 flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700 hover:text-slate-600 dark:hover:text-slate-200 transition-colors flex-shrink-0"
+          title="Ctrl+K — 전역 검색 (할일·메모·회고)"
+        >
+          🔍
         </button>
         <button
           onClick={() => setSettingsOpen(true)}
@@ -245,6 +280,7 @@ function MainApp({ user }) {
       <div className="px-5 py-1.5 bg-white dark:bg-slate-800 border-t border-slate-100 dark:border-slate-700 flex gap-4">
         <span className="text-xs text-slate-400 dark:text-slate-500"><kbd className="bg-slate-100 dark:bg-slate-700 dark:text-slate-300 px-1 rounded text-xs">Ctrl+N</kbd> 할일 추가</span>
         <span className="text-xs text-slate-400 dark:text-slate-500"><kbd className="bg-slate-100 dark:bg-slate-700 dark:text-slate-300 px-1 rounded text-xs">T</kbd> 오늘로 이동</span>
+        <span className="text-xs text-slate-400 dark:text-slate-500"><kbd className="bg-slate-100 dark:bg-slate-700 dark:text-slate-300 px-1 rounded text-xs">Ctrl+K</kbd> 검색</span>
       </div>
 
       {/* 할일 추가/편집 모달 */}
@@ -259,6 +295,16 @@ function MainApp({ user }) {
 
       {/* 단축키 설정 모달 */}
       {settingsOpen && <SettingsModal onClose={() => setSettingsOpen(false)} />}
+
+      {/* 전역 검색 팔레트 */}
+      {paletteOpen && (
+        <CommandPalette
+          onClose={() => setPaletteOpen(false)}
+          onOpenTask={handleSearchTask}
+          onGoDate={handleSearchDate}
+          onOpenNote={handleSearchNote}
+        />
+      )}
 
       {/* 알림 토스트 */}
       <ReminderToastContainer toasts={toasts} onDismiss={dismissToast} />

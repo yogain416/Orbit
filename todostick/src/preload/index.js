@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 
 contextBridge.exposeInMainWorld('api', {
   tasks: {
+    get: (id) => ipcRenderer.invoke('tasks:get', id),
     getByDate: (date) => ipcRenderer.invoke('tasks:getByDate', date),
     getByMonth: (year, month) => ipcRenderer.invoke('tasks:getByMonth', year, month),
     getByWeek: (start, end) => ipcRenderer.invoke('tasks:getByWeek', start, end),
@@ -41,6 +42,9 @@ contextBridge.exposeInMainWorld('api', {
   memo: {
     get: () => ipcRenderer.invoke('memo:get'),
     set: (text) => ipcRenderer.invoke('memo:set', text)
+  },
+  search: {
+    all: (query, options) => ipcRenderer.invoke('search:all', query, options)
   },
   notes: {
     list: () => ipcRenderer.invoke('notes:list'),

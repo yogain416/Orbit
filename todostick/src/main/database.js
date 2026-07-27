@@ -396,6 +396,17 @@ function ensureRepeatInstancesForRange(fromDate, toDate) {
   return changed
 }
 
+// 검색어 주변만 잘라낸 미리보기 — 팔레트 한 줄에 들어갈 분량.
+function snippetAround(text, query, radius = 34) {
+  const src = String(text || '').replace(/\s+/g, ' ').trim()
+  if (!src) return ''
+  const i = src.toLowerCase().indexOf(String(query || '').toLowerCase())
+  if (i === -1) return src.slice(0, radius * 2) + (src.length > radius * 2 ? '…' : '')
+  const start = Math.max(0, i - radius)
+  const end = Math.min(src.length, i + query.length + radius)
+  return `${start > 0 ? '…' : ''}${src.slice(start, end)}${end < src.length ? '…' : ''}`
+}
+
 // 정렬 비교자 (특정 날짜 한정 — getTasksByDate에서 사용).
 function sortDayTasks(a, b) {
   // 1순위: 완료된 task는 아래로 — 미완료 우선 (v1.8.1)
@@ -515,6 +526,12 @@ export default {
   seedIfEmpty,
 
   // ── 조회 (Plan 3: 모두 user_id 격리, SQLite의 `IS ?`가 NULL/값 둘 다 안전 비교) ──
+  // 단건 조회 — 검색 결과에서 편집 모달을 열 때 전체 필드가 필요하다.
+  getTask(id) {
+    const row = getDb().prepare('SELECT * FROM tasks WHERE id = ?').get(id)
+    return row ? rowToTask(row) : null
+  },
+
   getTasksByDate(date) {
     ensureRepeatInstancesForDate(date)
     const uid = getCurrentUserId()
@@ -603,6 +620,78 @@ export default {
     return filtered.sort((a, b) =>
       ((b.completed_at || b.updated_at) || '').localeCompare(a.completed_at || a.updated_at || '')
     )
+  },
+
+  // ── 전역 검색 ─────────────────────────────────────────────
+  // 할일(미완료·완료·보류) + 메모 노트 + 회고(See)를 한 번에 훑는다.
+  // 커맨드 팔레트(Ctrl+K)용이라 그룹별 상한을 두고 최신순으로 자른다.
+  searchAll(query, { limit = 8 } = {}) {
+    const q = String(query || '').trim()
+    if (q.length === 0) return { tasks: [], notes: [], memos: [] }
+    const db = getDb()
+    const uid = getCurrentUserId()
+    const like = `%${q.toLowerCase()}%`
+    const cap = Math.max(1, Math.min(limit, 30))
+
+    // 템플릿은 제외 — 특정 날짜로 이동할 수 없어 팔레트에서 열 대상이 아니다.
+    const taskRows = db
+      .prepare(
+        `SELECT * FROM tasks
+         WHERE user_id IS ? AND is_template = 0
+           AND (lower(title) LIKE ? OR lower(memo) LIKE ? OR lower(completion_note) LIKE ?)
+         ORDER BY (is_completed = 0) DESC, date DESC
+         LIMIT ?`
+      )
+      .all(uid, like, like, like, cap)
+      .map(rowToTask)
+
+    const noteRows = db
+      .prepare(
+        `SELECT id, title, content, updated_at FROM notes
+         WHERE user_id IS ? AND (lower(title) LIKE ? OR lower(content) LIKE ?)
+         ORDER BY updated_at DESC
+         LIMIT ?`
+      )
+      .all(uid, like, like, cap)
+
+    const memoRows = db
+      .prepare(
+        `SELECT date, good, bad, next FROM see_memos
+         WHERE user_id IS ?
+           AND (lower(good) LIKE ? OR lower(bad) LIKE ? OR lower(next) LIKE ?)
+         ORDER BY date DESC
+         LIMIT ?`
+      )
+      .all(uid, like, like, like, cap)
+
+    return {
+      tasks: taskRows.map((t) => ({
+        id: t.id,
+        title: t.title,
+        date: t.date,
+        end_date: t.end_date || null,
+        is_completed: !!t.is_completed,
+        is_held: !!t.held_at,
+        category: t.category || null,
+        snippet: snippetAround(t.memo || t.completion_note || '', q)
+      })),
+      notes: noteRows.map((n) => ({
+        id: n.id,
+        title: n.title || '제목 없음',
+        updated_at: n.updated_at,
+        snippet: snippetAround(n.content || '', q)
+      })),
+      memos: memoRows.map((m) => {
+        const field = ['good', 'bad', 'next'].find((k) =>
+          (m[k] || '').toLowerCase().includes(q.toLowerCase())
+        )
+        return {
+          date: m.date,
+          field: field || 'good',
+          snippet: snippetAround(m[field || 'good'] || '', q)
+        }
+      })
+    }
   },
 
   getPoolTasks(poolKey) {

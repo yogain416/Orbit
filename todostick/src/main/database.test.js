@@ -781,6 +781,55 @@ describe('database (SQLite-backed)', () => {
     expect(aliveInst).toBeTruthy()
   })
 
+  // ── 전역 검색 (Ctrl+K 팔레트) ────────────────────────────────
+  describe('searchAll', () => {
+    it('할일 제목·메모 / 노트 / 회고를 함께 찾고, 미완료를 위로 올린다', () => {
+      database.createTask({ title: '보고서 초안 작성', date: '2026-05-20' })
+      const done = database.createTask({ title: '보고서 리뷰', date: '2026-05-18' })
+      database.toggleTask(done.id)
+      database.createTask({ title: '무관한 할일', memo: '보고서와 상관없음이라 적었지만 매칭됨', date: '2026-05-19' })
+      database.createNote({ title: '보고서 목차', content: '1. 서론\n2. 본론' })
+      database.setSeeMemo('2026-05-20', { good: '보고서 절반 완료', bad: '', next: '' })
+
+      const r = database.searchAll('보고서')
+      expect(r.tasks.length).toBeGreaterThanOrEqual(3)
+      // 미완료가 완료보다 앞
+      const doneIdx = r.tasks.findIndex((t) => t.is_completed)
+      expect(doneIdx).toBeGreaterThan(0)
+      expect(r.notes.map((n) => n.title)).toContain('보고서 목차')
+      expect(r.memos[0].date).toBe('2026-05-20')
+      expect(r.memos[0].field).toBe('good')
+    })
+
+    it('빈 검색어는 빈 결과, 없는 단어는 모두 빈 배열', () => {
+      database.createTask({ title: '아무거나', date: '2026-05-20' })
+      expect(database.searchAll('')).toEqual({ tasks: [], notes: [], memos: [] })
+      expect(database.searchAll('   ')).toEqual({ tasks: [], notes: [], memos: [] })
+      const none = database.searchAll('존재하지않는단어xyz')
+      expect(none.tasks).toHaveLength(0)
+      expect(none.notes).toHaveLength(0)
+      expect(none.memos).toHaveLength(0)
+    })
+
+    it('템플릿은 제외하고, 다른 user의 데이터는 검색되지 않는다', () => {
+      setCurrentUserId('user-A')
+      database.createTask({ title: 'A의 반복 회의', date: '2026-05-20', repeat_type: 'weekly' })
+      database.createNote({ title: 'A의 회의록', content: '' })
+      // 템플릿이 실제로 만들어졌는지 확인 (제외 대상)
+      expect(testDb.prepare('SELECT count(*) c FROM tasks WHERE is_template=1').get().c).toBe(1)
+
+      const mine = database.searchAll('회의')
+      expect(mine.tasks.every((t) => t.id !== null)).toBe(true)
+      expect(mine.tasks).toHaveLength(1) // 인스턴스 1건만, 템플릿 제외
+      expect(mine.notes).toHaveLength(1)
+
+      setCurrentUserId('user-B')
+      const theirs = database.searchAll('회의')
+      expect(theirs.tasks).toHaveLength(0)
+      expect(theirs.notes).toHaveLength(0)
+    })
+  })
+
   // ── 습관 트래커 (중지/삭제/skip/주N회/편집/정렬) ──────────────
   describe('습관 트래커', () => {
     const today = (() => {
