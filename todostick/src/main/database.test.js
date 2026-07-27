@@ -862,6 +862,63 @@ describe('database (SQLite-backed)', () => {
       expect(inst.color).toBe('purple')
     })
 
+    it('updateHabit → 시작일(요일 기준)·알림 변경 + 규칙에 안 맞는 미래 인스턴스 정리', () => {
+      // 지난 화요일 시작의 '매주' 반복 — 미래 화요일 인스턴스를 미리 만들어 둔다.
+      const tue = (() => {
+        const d = new Date()
+        d.setDate(d.getDate() - 14)
+        d.setDate(d.getDate() + ((2 - d.getDay() + 7) % 7)) // 화요일로 맞춤
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+      })()
+      const h = database.createHabit({ title: '주간회의', repeat_type: 'weekly', start_date: tue })
+      expect(testDb.prepare('SELECT date FROM tasks WHERE id=?').get(h.id).date).toBe(tue)
+      const ahead = (() => {
+        const d = new Date()
+        d.setDate(d.getDate() + 30)
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+      })()
+      database.getTasksByRange(today, ahead)
+      const futureTue = testDb
+        .prepare('SELECT count(*) as c FROM tasks WHERE parent_id=? AND date > ?')
+        .get(h.id, today).c
+      expect(futureTue).toBeGreaterThan(0)
+
+      // 시작일을 이틀 뒤(목요일)로 옮기고 알림 설정 → 화요일 미래 인스턴스는 사라져야
+      const thu = (() => {
+        const d = new Date(tue + 'T00:00:00')
+        d.setDate(d.getDate() + 2)
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+      })()
+      database.updateHabit(h.id, {
+        title: '주간회의', color: null, repeat_type: 'weekly', repeat_days: null, weekly_goal: null,
+        start_date: thu, remind_at: '09:30'
+      })
+      const tmpl = testDb.prepare('SELECT * FROM tasks WHERE id=?').get(h.id)
+      expect(tmpl.date).toBe(thu)
+      expect(tmpl.remind_at).toBe('09:30')
+      const staleFuture = testDb
+        .prepare('SELECT date FROM tasks WHERE parent_id=? AND date > ?')
+        .all(h.id, today)
+        .filter((r) => new Date(r.date + 'T00:00:00').getDay() !== 4)
+      expect(staleFuture).toEqual([])
+    })
+
+    it('updateHabit → 완료된 미래 기록은 규칙이 바뀌어도 보존', () => {
+      const h = database.createHabit({ title: '보존', repeat_type: 'daily' })
+      const tomorrow = (() => {
+        const d = new Date()
+        d.setDate(d.getDate() + 1)
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+      })()
+      database.toggleHabitOnDate(h.id, tomorrow) // 완료 기록
+      database.updateHabit(h.id, {
+        title: '보존', color: null, repeat_type: 'daily', repeat_days: null, weekly_goal: 3
+      })
+      const kept = testDb.prepare('SELECT * FROM tasks WHERE parent_id=? AND date=?').get(h.id, tomorrow)
+      expect(kept).toBeTruthy()
+      expect(kept.is_completed).toBe(1)
+    })
+
     it('reorderHabits → order_index 배열 순서대로 재부여', () => {
       const a = database.createHabit({ title: 'A', repeat_type: 'daily' })
       const b = database.createHabit({ title: 'B', repeat_type: 'daily' })

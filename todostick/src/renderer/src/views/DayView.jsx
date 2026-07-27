@@ -1,11 +1,20 @@
 import { useState, useEffect, useCallback, useRef, memo } from 'react'
 import { toDateStr, getTodayStr } from '../utils/date'
-import { DEFAULT_CATEGORIES, getCategoryById } from '../utils/categories'
+import { DEFAULT_CATEGORIES, getCategoryById, categoryStyle } from '../utils/categories'
 import MarkdownView from '../components/MarkdownView'
 import RolloverPickerModal from '../components/RolloverPickerModal'
 import { getHolidayName, getDayColorClass } from '../utils/holidays'
 
 const ROLLOVER_PROMPT_KEY = 'rolloverPromptDismissedOn'
+
+// 목록 정렬 그룹 — 0:진행중 1:★중요 2:일반 3:완료(하단).
+// main의 sortDayTasks(=스티커 창이 쓰는 순서)와 같은 기준이라 두 창의 순서가 어긋나지 않는다.
+// 수동 순서(order_index)는 같은 그룹 안에서만 의미가 있다.
+function sortGroup(task) {
+  if (task.is_completed) return 3
+  if (task.is_in_progress) return 0
+  return task.is_starred ? 1 : 2
+}
 
 export default function DayView({ currentDate, onDateChange, onAddTask, onEditTask }) {
   const [tasks, setTasks] = useState([])
@@ -177,35 +186,69 @@ export default function DayView({ currentDate, onDateChange, onAddTask, onEditTa
   useEffect(() => { tasksRef.current = tasks }, [tasks])
   // 화면에 실제 렌더된 순서(정렬+완료필터 반영) — 드롭 인덱스 계산의 기준
   const displayTasksRef = useRef([])
+
+  // 화면 순서(보이는 것) → order_index로 영속화. 숨겨진(완료 숨김) 항목은 뒤에 붙여 누락/충돌 방지.
+  const persistOrder = useCallback(async (visibleIds) => {
+    const hidden = tasksRef.current.map((t) => t.id).filter((id) => !visibleIds.includes(id))
+    await window.api.tasks.reorder(dateStr, [...visibleIds, ...hidden])
+    window.api.tasks.notifyChanged()
+    load()
+  }, [dateStr, load])
+
   const handleDrop = useCallback(async (targetId) => {
     const dragged = draggedIdRef.current
     if (!dragged || dragged === targetId) {
       setDraggedId(null); setDragOverId(null); return
     }
     // 사용자가 보고 드래그한 화면 순서 기준으로 위치 계산
-    const visible = displayTasksRef.current.map((t) => t.id)
-    const from = visible.indexOf(dragged)
-    const to = visible.indexOf(targetId)
-    if (from === -1 || to === -1) { setDraggedId(null); setDragOverId(null); return }
-    const reordered = [...visible]
-    reordered.splice(from, 1)
-    reordered.splice(to, 0, dragged)
-    // 숨겨진(완료 숨김) 항목은 뒤에 붙여 order_index 누락/충돌 방지
-    const hidden = tasksRef.current.map((t) => t.id).filter((id) => !reordered.includes(id))
-    const newOrder = [...reordered, ...hidden]
+    const list = displayTasksRef.current
+    const from = list.findIndex((t) => t.id === dragged)
+    const to = list.findIndex((t) => t.id === targetId)
     setDraggedId(null); setDragOverId(null)
-    await window.api.tasks.reorder(dateStr, newOrder)
-    load()
-  }, [dateStr, load])
+    if (from === -1 || to === -1) return
+    // 그룹(진행중 / ★ / 일반 / 완료)이 다르면 어차피 정렬이 되돌리므로 무시 — 제자리로 튀는 착시 방지
+    if (sortGroup(list[from]) !== sortGroup(list[to])) return
+    const ids = list.map((t) => t.id)
+    ids.splice(from, 1)
+    ids.splice(to, 0, dragged)
+    persistOrder(ids)
+  }, [persistOrder])
   const handleDragEnd = useCallback(() => { setDraggedId(null); setDragOverId(null) }, [])
+
+  // 위/아래 한 칸 이동 — 같은 그룹 안에서만.
+  const handleMove = useCallback((task, dir) => {
+    const list = displayTasksRef.current
+    const i = list.findIndex((t) => t.id === task.id)
+    const j = i + dir
+    if (i === -1 || j < 0 || j >= list.length) return
+    if (sortGroup(list[i]) !== sortGroup(list[j])) return
+    const ids = list.map((t) => t.id)
+    ;[ids[i], ids[j]] = [ids[j], ids[i]]
+    persistOrder(ids)
+  }, [persistOrder])
+
+  // 맨 위로 — 자기 그룹의 첫 자리로.
+  const handleMoveTop = useCallback((task) => {
+    const list = displayTasksRef.current
+    const i = list.findIndex((t) => t.id === task.id)
+    if (i === -1) return
+    const first = list.findIndex((t) => sortGroup(t) === sortGroup(list[i]))
+    if (first === i) return
+    const ids = list.map((t) => t.id)
+    const [moved] = ids.splice(i, 1)
+    ids.splice(first, 0, moved)
+    persistOrder(ids)
+  }, [persistOrder])
 
   const onExpand = useCallback((id) => {
     setExpandedId((prev) => (prev === id ? null : id))
   }, [])
 
-  // 정렬: ① 완료 항목은 항상 아래로 ② 그 외에는 수동 순서(order_index = 드래그한 순서) 유지
+  // 정렬: ① 진행중 ② ★중요 ③ 일반 ④ 완료 순의 그룹, 같은 그룹 안에서는 수동 순서(order_index) 유지
   const sortedTasks = [...tasks].sort((a, b) => {
-    if (!!a.is_completed !== !!b.is_completed) return a.is_completed ? 1 : -1
+    const ga = sortGroup(a)
+    const gb = sortGroup(b)
+    if (ga !== gb) return ga - gb
     return (a.order_index ?? 0) - (b.order_index ?? 0)
   })
   const displayTasks = showCompleted ? sortedTasks : sortedTasks.filter((t) => !t.is_completed)
@@ -284,7 +327,7 @@ export default function DayView({ currentDate, onDateChange, onAddTask, onEditTa
           <EmptyState onAdd={() => onAddTask(dateStr)} isToday={isToday} />
         ) : (
           <div className="flex flex-col gap-2">
-            {displayTasks.map((task) => (
+            {displayTasks.map((task, idx) => (
               <TaskCard
                 key={task.id}
                 task={task}
@@ -303,6 +346,10 @@ export default function DayView({ currentDate, onDateChange, onAddTask, onEditTa
                 onDragOver={handleDragOver}
                 onDrop={handleDrop}
                 onDragEnd={handleDragEnd}
+                onMove={handleMove}
+                onMoveTop={handleMoveTop}
+                canMoveUp={idx > 0 && sortGroup(displayTasks[idx - 1]) === sortGroup(task)}
+                canMoveDown={idx < displayTasks.length - 1 && sortGroup(displayTasks[idx + 1]) === sortGroup(task)}
               />
             ))}
             {!showCompleted && completed > 0 && (
@@ -437,8 +484,11 @@ const COLOR_BORDER = {
 
 const REPEAT_KO = { daily: '매일', weekly: '매주', monthly: '매월', yearly: '매년' }
 
-const TaskCard = memo(function TaskCard({ task, categories, onToggle, onToggleInProgress, onToggleStarred, onHold, onEdit, onDelete, isExpanded, onExpand, isDragging, isDragOver, onDragStart, onDragOver, onDrop, onDragEnd }) {
+const TaskCard = memo(function TaskCard({ task, categories, onToggle, onToggleInProgress, onToggleStarred, onHold, onEdit, onDelete, isExpanded, onExpand, isDragging, isDragOver, onDragStart, onDragOver, onDrop, onDragEnd, onMove, onMoveTop, canMoveUp, canMoveDown }) {
   const today = getTodayStr()
+  // 카드 전체가 draggable이면 제목 클릭·텍스트 선택까지 드래그로 먹히므로,
+  // ⠿ 핸들을 누르고 있는 동안에만 드래그를 허용한다.
+  const [dragArmed, setDragArmed] = useState(false)
   // 다일 이벤트는 종료일이 지나야 기한 초과
   const isOverdue = !task.is_completed && ((task.end_date || task.date) < today)
   const isRepeat = task.parent_id || task.is_template
@@ -448,11 +498,11 @@ const TaskCard = memo(function TaskCard({ task, categories, onToggle, onToggleIn
 
   return (
     <div
-      draggable
+      draggable={dragArmed}
       onDragStart={() => onDragStart(task.id)}
       onDragOver={(e) => { e.preventDefault(); onDragOver(task.id) }}
       onDrop={() => onDrop(task.id)}
-      onDragEnd={onDragEnd}
+      onDragEnd={() => { setDragArmed(false); onDragEnd() }}
       className={`group flex flex-col rounded-xl border transition-all ${isDragging ? 'opacity-40' : ''} ${
         isDragOver ? 'border-indigo-400 shadow-md scale-[1.01]' : ''
       } ${colorBorder ? `border-l-4 ${colorBorder}` : ''} ${
@@ -470,8 +520,13 @@ const TaskCard = memo(function TaskCard({ task, categories, onToggle, onToggleIn
       }`}
     >
       <div className="flex items-start gap-3 p-3.5">
-        {/* 드래그 핸들 */}
-        <span className="text-slate-200 dark:text-slate-600 group-hover:text-slate-300 dark:group-hover:text-slate-500 cursor-grab mt-0.5 text-sm leading-none select-none flex-shrink-0">
+        {/* 드래그 핸들 — 여기를 잡아야 드래그가 시작된다 */}
+        <span
+          title="드래그로 순서 변경 (▲▼ 버튼으로도 가능)"
+          onMouseDown={() => setDragArmed(true)}
+          onMouseUp={() => setDragArmed(false)}
+          className="text-slate-300 dark:text-slate-500 group-hover:text-slate-400 dark:group-hover:text-slate-400 cursor-grab active:cursor-grabbing mt-0.5 text-sm leading-none select-none flex-shrink-0"
+        >
           ⠿
         </span>
 
@@ -497,7 +552,7 @@ const TaskCard = memo(function TaskCard({ task, categories, onToggle, onToggleIn
         {!task.is_completed && (
           <button
             onClick={() => onToggleInProgress(task)}
-            title={task.is_in_progress ? '진행중 해제' : '진행중으로 표시 — 다음날 자동 복사'}
+            title={task.is_in_progress ? '진행중 해제' : '진행중으로 표시 — 목록 맨 위 고정 + 다음날 자동 복사'}
             className={`mt-0.5 w-5 h-5 rounded-md flex items-center justify-center flex-shrink-0 text-[10px] font-bold transition-all ${
               task.is_in_progress
                 ? 'bg-blue-500 text-white shadow-sm'
@@ -536,8 +591,8 @@ const TaskCard = memo(function TaskCard({ task, categories, onToggle, onToggleIn
             {isRepeat && <span className="ml-1.5 text-xs text-indigo-400 font-normal">🔁</span>}
             {catInfo && (
               <span
-                style={{ backgroundColor: catInfo.color + '20', color: catInfo.color }}
-                className="ml-1.5 text-xs px-1.5 py-0.5 rounded-full font-normal"
+                style={categoryStyle(catInfo.color)}
+                className="cat-pill ml-1.5 text-xs px-1.5 py-0.5 rounded-full font-normal"
               >
                 {catInfo.label}
               </span>
@@ -553,6 +608,35 @@ const TaskCard = memo(function TaskCard({ task, categories, onToggle, onToggleIn
 
         {/* 액션 버튼 */}
         <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0">
+          {/* 순서 이동 — 드래그가 어려울 때 쓰는 대체 수단. ★/일반/완료 그룹 안에서만 이동한다. */}
+          {!task.is_completed && (
+            <div className="flex items-center">
+              <button
+                onClick={() => onMoveTop(task)}
+                disabled={!canMoveUp}
+                title="맨 위로"
+                className="text-xs text-slate-400 dark:text-slate-500 hover:text-indigo-500 disabled:opacity-25 disabled:hover:text-slate-400 px-1 py-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+              >
+                ⤒
+              </button>
+              <button
+                onClick={() => onMove(task, -1)}
+                disabled={!canMoveUp}
+                title="위로"
+                className="text-xs text-slate-400 dark:text-slate-500 hover:text-indigo-500 disabled:opacity-25 disabled:hover:text-slate-400 px-1 py-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+              >
+                ▲
+              </button>
+              <button
+                onClick={() => onMove(task, 1)}
+                disabled={!canMoveDown}
+                title="아래로"
+                className="text-xs text-slate-400 dark:text-slate-500 hover:text-indigo-500 disabled:opacity-25 disabled:hover:text-slate-400 px-1 py-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+              >
+                ▼
+              </button>
+            </div>
+          )}
           {!task.is_completed && (
             <button
               onClick={() => onHold(task)}

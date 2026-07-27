@@ -305,7 +305,7 @@ function formatNextDate(dateStr, todayStr) {
   return diff > 0 && diff <= 7 ? `${label} (${diff}일 뒤)` : label
 }
 
-function RecurringRow({ t, todayStr, onEdit, onSetPaused, onDelete, onConvert }) {
+function RecurringRow({ t, todayStr, onEdit, onSetPaused, onDelete, onDeleteFuture, onConvert }) {
   const [menuOpen, setMenuOpen] = useState(false)
   const menuRef = useRef(null)
   const accent = HABIT_ACCENT[t.color]
@@ -346,7 +346,8 @@ function RecurringRow({ t, todayStr, onEdit, onSetPaused, onDelete, onConvert })
             <button onClick={() => { setMenuOpen(false); onEdit(t) }} className="w-full px-3 py-2 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700">✏️ 편집</button>
             <button onClick={() => { setMenuOpen(false); onConvert(t) }} className="w-full px-3 py-2 text-xs text-emerald-600 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-500/15">🌱 습관으로 전환</button>
             <button onClick={() => { setMenuOpen(false); onSetPaused(t.id, !t.paused) }} className="w-full px-3 py-2 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700">{t.paused ? '▶ 재개' : '⏸ 중지'}</button>
-            <button onClick={() => { setMenuOpen(false); onDelete(t.id, t.title) }} className="w-full px-3 py-2 text-xs text-rose-600 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-500/15">🗑 시리즈 삭제</button>
+            <button onClick={() => { setMenuOpen(false); onDeleteFuture(t.id, t.title) }} className="w-full px-3 py-2 text-xs text-rose-500 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-500/15">🗑 오늘 이후만 삭제</button>
+            <button onClick={() => { setMenuOpen(false); onDelete(t.id, t.title) }} className="w-full px-3 py-2 text-xs text-rose-600 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-500/15">🗑 시리즈 전체 삭제</button>
           </div>
         )}
       </div>
@@ -416,14 +417,33 @@ export default function HabitView() {
   }
 
   // 습관 카드 편집(주N회 허용) / 반복 일정 행 편집(주N회 숨김)
-  const openHabitEdit = (t) => { setEditAllowGoal(true); setEditing(t) }
-  const openTemplateEdit = (t) => { setEditAllowGoal(false); setEditing({ id: t.id, title: t.title, color: t.color, repeat_type: t.repeat_type, repeat_days: t.repeat_days, weekly_goal: t.weekly_goal }) }
+  // 습관 템플릿은 시작일이 date, 반복 일정 행은 start_date로 온다 → 모달에는 start_date로 맞춰 넘긴다.
+  const openHabitEdit = (t) => { setEditAllowGoal(true); setEditing({ ...t, start_date: t.date }) }
+  const openTemplateEdit = (t) => {
+    setEditAllowGoal(false)
+    setEditing({
+      id: t.id, title: t.title, color: t.color, repeat_type: t.repeat_type,
+      repeat_days: t.repeat_days, weekly_goal: t.weekly_goal,
+      start_date: t.start_date, remind_at: t.remind_at
+    })
+  }
   const openCreate = () => { setEditAllowGoal(true); setEditing(null) }
 
+  // 시리즈 전체 삭제 (과거 기록 포함)
   const handleDeleteSeries = async (templateId, title) => {
     const ok = window.confirm(`'${title}' 반복 일정을 통째로 삭제할까요?\n\n템플릿과 모든 반복 인스턴스가 사라지며 되돌릴 수 없습니다.`)
     if (!ok) return
     await window.api.habits.delete(templateId)
+    window.api.tasks.notifyChanged()
+    load()
+  }
+
+  // 오늘 이후만 삭제 — 지난 기록은 남기고 앞으로의 반복만 끊는다.
+  const handleDeleteFuture = async (templateId, title) => {
+    const ok = window.confirm(`'${title}' 반복을 오늘부터 중단할까요?\n\n오늘 이후 일정은 사라지고, 지난 기록은 그대로 남습니다.`)
+    if (!ok) return
+    await window.api.tasks.deleteAndFuture(templateId, todayStr)
+    window.api.tasks.notifyChanged()
     load()
   }
 
@@ -629,6 +649,7 @@ export default function HabitView() {
                   onEdit={openTemplateEdit}
                   onSetPaused={handleSetPaused}
                   onDelete={handleDeleteSeries}
+                  onDeleteFuture={handleDeleteFuture}
                   onConvert={handleConvert}
                 />
               ))

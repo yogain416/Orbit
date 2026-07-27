@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import { getTodayStr } from '../utils/date'
-import { DEFAULT_CATEGORIES, categoryStyle } from '../utils/categories'
+import { DEFAULT_CATEGORIES, categoryStyle, catPillClass } from '../utils/categories'
 import RichMemoEditor from './RichMemoEditor'
 
 const COLORS = [
@@ -240,8 +240,8 @@ export default function TaskModal({ task, defaultDate, timeDefaults, onClose }) 
                   key={c.id}
                   type="button"
                   onClick={() => setCategory(c.id)}
-                  style={categoryStyle(c.color, category === c.id)}
-                  className={`flex-shrink-0 px-3 py-1 rounded-full text-xs font-medium transition-all border ${
+                  style={categoryStyle(c.color)}
+                  className={`flex-shrink-0 px-3 py-1 rounded-full text-xs font-medium transition-all border ${catPillClass(category === c.id)} ${
                     category === c.id ? 'ring-2 ring-offset-1 ring-indigo-400' : 'opacity-70 hover:opacity-100'
                   }`}
                 >

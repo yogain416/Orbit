@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react'
-import { DEFAULT_CATEGORIES, getCategoryById, categoryStyle } from '../utils/categories'
+import { DEFAULT_CATEGORIES, getCategoryById, categoryStyle, catPillClass } from '../utils/categories'
 import MarkdownView from '../components/MarkdownView'
 
 export default function RecordsView() {
@@ -75,8 +75,8 @@ export default function RecordsView() {
             <button
               key={c.id}
               onClick={() => setCategoryFilter(categoryFilter === c.id ? null : c.id)}
-              style={categoryStyle(c.color, categoryFilter === c.id)}
-              className={`flex-shrink-0 px-3 py-1 rounded-full text-xs font-medium transition-all border ${
+              style={categoryStyle(c.color)}
+              className={`flex-shrink-0 px-3 py-1 rounded-full text-xs font-medium transition-all border ${catPillClass(categoryFilter === c.id)} ${
                 categoryFilter === c.id ? 'ring-2 ring-offset-1 ring-indigo-400' : 'opacity-70 hover:opacity-100'
               }`}
             >
@@ -168,8 +168,8 @@ function RecordCard({ task, onUpdated, categories }) {
         <div className="flex items-center gap-1.5 flex-shrink-0">
           {catInfo && (
             <span
-              style={{ backgroundColor: catInfo.color + '20', color: catInfo.color }}
-              className="text-xs px-2 py-0.5 rounded-full font-medium flex-shrink-0"
+              style={categoryStyle(catInfo.color)}
+              className="cat-pill text-xs px-2 py-0.5 rounded-full font-medium flex-shrink-0"
             >
               {catInfo.label}
             </span>

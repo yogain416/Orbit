@@ -1303,7 +1303,7 @@ export default {
 
   // 트래커에서 직접 새 습관 생성 — 반복 템플릿(is_habit=1)만 만든다(인스턴스는 토글/자동생성).
   // weekly_goal이 있으면 '주 N회 목표형' (고정 요일 없음 → repeat_type='daily'로 두되 자동 인스턴스 안 생김).
-  createHabit({ title, color = null, repeat_type = 'daily', repeat_days = null, weekly_goal = null }) {
+  createHabit({ title, color = null, repeat_type = 'daily', repeat_days = null, weekly_goal = null, start_date = null, remind_at = null }) {
     const db = getDb()
     const uid = getCurrentUserId()
     const now = nowIso()
@@ -1320,10 +1320,12 @@ export default {
     const order_index = (minRow?.m ?? 0) - 1
     const template = {
       id: generateId(), user_id: uid,
-      title: String(title || '').trim() || '새 습관', memo: '', date: todayStrLocal(), end_date: null,
+      title: String(title || '').trim() || '새 습관', memo: '',
+      date: /^\d{4}-\d{2}-\d{2}$/.test(start_date || '') ? start_date : todayStrLocal(),
+      end_date: null,
       is_completed: false, is_in_progress: false, is_starred: false,
       repeat_type: rtype, repeat_days: resolvedDays, order_index,
-      remind_at: null, color, category: null, is_habit: true, weekly_goal: goal,
+      remind_at: remind_at || null, color, category: null, is_habit: true, weekly_goal: goal,
       start_time: null, end_time: null,
       is_template: true, parent_id: null,
       skipped_dates: [], rollover_source_id: null,
@@ -1337,12 +1339,17 @@ export default {
     return rowToTask(db.prepare('SELECT * FROM tasks WHERE id=?').get(template.id))
   },
 
-  // 습관 편집 — 템플릿의 title/color/반복/목표를 갱신하고 title/color는 인스턴스에도 전파.
-  updateHabit(templateId, { title, color, repeat_type, repeat_days, weekly_goal }) {
+  // 습관/반복 일정 편집 — 템플릿의 title/color/반복규칙/목표/시작일/알림을 갱신.
+  // title·color·remind_at은 인스턴스에도 전파한다.
+  // start_date(=템플릿의 date)는 weekly의 '요일', monthly의 '며칠'을 결정하므로 편집 대상.
+  // 규칙이 바뀌면 이미 만들어진 미래(오늘 이후) 미완료 인스턴스 중 새 규칙에 맞지 않는 것을 정리한다.
+  // (안 그러면 '매주 화 → 매주 목'으로 바꿔도 화요일 인스턴스가 캘린더에 남는다.)
+  updateHabit(templateId, { title, color, repeat_type, repeat_days, weekly_goal, start_date, remind_at }) {
     const db = getDb()
     const row = db.prepare(`SELECT * FROM tasks WHERE id = ? AND is_template = 1`).get(templateId)
     if (!row) return null
     const now = nowIso()
+    const today = todayStrLocal()
     const goal = weekly_goal && weekly_goal > 0 ? Math.round(weekly_goal) : null
     const rtype = goal ? 'daily' : (repeat_type || 'daily')
     const resolvedDays =
@@ -1350,16 +1357,34 @@ export default {
         ? repeat_days
         : null
     const cleanTitle = String(title ?? '').trim() || '새 습관'
+    const nextDate = /^\d{4}-\d{2}-\d{2}$/.test(start_date || '') ? start_date : row.date
+    const nextRemind = remind_at === undefined ? (row.remind_at || null) : (remind_at || null)
     db.transaction(() => {
       db.prepare(
-        `UPDATE tasks SET title = ?, color = ?, repeat_type = ?, repeat_days = ?, weekly_goal = ?, updated_at = ?
+        `UPDATE tasks SET title = ?, color = ?, repeat_type = ?, repeat_days = ?, weekly_goal = ?,
+                         date = ?, remind_at = ?, updated_at = ?
          WHERE id = ?`
-      ).run(cleanTitle, color ?? null, rtype, resolvedDays ? JSON.stringify(resolvedDays) : null, goal, now, templateId)
-      // title/color는 day/week 뷰의 인스턴스에도 반영
-      db.prepare(`UPDATE tasks SET title = ?, color = ?, updated_at = ? WHERE parent_id = ?`)
-        .run(cleanTitle, color ?? null, now, templateId)
-      const after = db.prepare('SELECT * FROM tasks WHERE id=?').get(templateId)
-      enqueueSync(db, 'tasks', 'upsert', templateId, taskRowToPayload(after))
+      ).run(
+        cleanTitle, color ?? null, rtype, resolvedDays ? JSON.stringify(resolvedDays) : null, goal,
+        nextDate, nextRemind, now, templateId
+      )
+      // title/color/알림은 day/week 뷰의 인스턴스에도 반영
+      db.prepare(`UPDATE tasks SET title = ?, color = ?, remind_at = ?, updated_at = ? WHERE parent_id = ?`)
+        .run(cleanTitle, color ?? null, nextRemind, now, templateId)
+      // 새 규칙에 안 맞는 미래 인스턴스 정리 (완료 기록은 건드리지 않는다)
+      const after = rowToTask(db.prepare('SELECT * FROM tasks WHERE id=?').get(templateId))
+      const futureRows = db
+        .prepare('SELECT id, date FROM tasks WHERE parent_id = ? AND date > ? AND is_completed = 0')
+        .all(templateId, today)
+      const stale = futureRows.filter((r) => !shouldRepeatOnDate(after, r.date))
+      if (stale.length > 0) {
+        const del = db.prepare('DELETE FROM tasks WHERE id = ?')
+        for (const r of stale) {
+          del.run(r.id)
+          enqueueSync(db, 'tasks', 'delete', r.id, null)
+        }
+      }
+      enqueueSync(db, 'tasks', 'upsert', templateId, taskRowToPayload(db.prepare('SELECT * FROM tasks WHERE id=?').get(templateId)))
       const insts = db.prepare('SELECT * FROM tasks WHERE parent_id = ?').all(templateId)
       for (const r of insts) enqueueSync(db, 'tasks', 'upsert', r.id, taskRowToPayload(r))
     })()
