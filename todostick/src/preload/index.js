@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 
 contextBridge.exposeInMainWorld('api', {
   tasks: {
+    get: (id) => ipcRenderer.invoke('tasks:get', id),
     getByDate: (date) => ipcRenderer.invoke('tasks:getByDate', date),
     getByMonth: (year, month) => ipcRenderer.invoke('tasks:getByMonth', year, month),
     getByWeek: (start, end) => ipcRenderer.invoke('tasks:getByWeek', start, end),
@@ -42,6 +43,9 @@ contextBridge.exposeInMainWorld('api', {
     get: () => ipcRenderer.invoke('memo:get'),
     set: (text) => ipcRenderer.invoke('memo:set', text)
   },
+  search: {
+    all: (query, options) => ipcRenderer.invoke('search:all', query, options)
+  },
   notes: {
     list: () => ipcRenderer.invoke('notes:list'),
     get: (id) => ipcRenderer.invoke('notes:get', id),
@@ -76,7 +80,8 @@ contextBridge.exposeInMainWorld('api', {
     reorder: (orderedIds) => ipcRenderer.invoke('habits:reorder', orderedIds),
     getRecurring: () => ipcRenderer.invoke('habits:getRecurring'),
     setIsHabit: (templateId, isHabit) => ipcRenderer.invoke('habits:setIsHabit', templateId, isHabit),
-    delete: (templateId) => ipcRenderer.invoke('habits:delete', templateId)
+    delete: (templateId) => ipcRenderer.invoke('habits:delete', templateId),
+    restore: (snapshot) => ipcRenderer.invoke('habits:restore', snapshot)
   },
   env: {
     info: () => ipcRenderer.invoke('env:info')

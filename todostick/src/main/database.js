@@ -396,6 +396,17 @@ function ensureRepeatInstancesForRange(fromDate, toDate) {
   return changed
 }
 
+// 검색어 주변만 잘라낸 미리보기 — 팔레트 한 줄에 들어갈 분량.
+function snippetAround(text, query, radius = 34) {
+  const src = String(text || '').replace(/\s+/g, ' ').trim()
+  if (!src) return ''
+  const i = src.toLowerCase().indexOf(String(query || '').toLowerCase())
+  if (i === -1) return src.slice(0, radius * 2) + (src.length > radius * 2 ? '…' : '')
+  const start = Math.max(0, i - radius)
+  const end = Math.min(src.length, i + query.length + radius)
+  return `${start > 0 ? '…' : ''}${src.slice(start, end)}${end < src.length ? '…' : ''}`
+}
+
 // 정렬 비교자 (특정 날짜 한정 — getTasksByDate에서 사용).
 function sortDayTasks(a, b) {
   // 1순위: 완료된 task는 아래로 — 미완료 우선 (v1.8.1)
@@ -515,6 +526,12 @@ export default {
   seedIfEmpty,
 
   // ── 조회 (Plan 3: 모두 user_id 격리, SQLite의 `IS ?`가 NULL/값 둘 다 안전 비교) ──
+  // 단건 조회 — 검색 결과에서 편집 모달을 열 때 전체 필드가 필요하다.
+  getTask(id) {
+    const row = getDb().prepare('SELECT * FROM tasks WHERE id = ?').get(id)
+    return row ? rowToTask(row) : null
+  },
+
   getTasksByDate(date) {
     ensureRepeatInstancesForDate(date)
     const uid = getCurrentUserId()
@@ -603,6 +620,78 @@ export default {
     return filtered.sort((a, b) =>
       ((b.completed_at || b.updated_at) || '').localeCompare(a.completed_at || a.updated_at || '')
     )
+  },
+
+  // ── 전역 검색 ─────────────────────────────────────────────
+  // 할일(미완료·완료·보류) + 메모 노트 + 회고(See)를 한 번에 훑는다.
+  // 커맨드 팔레트(Ctrl+K)용이라 그룹별 상한을 두고 최신순으로 자른다.
+  searchAll(query, { limit = 8 } = {}) {
+    const q = String(query || '').trim()
+    if (q.length === 0) return { tasks: [], notes: [], memos: [] }
+    const db = getDb()
+    const uid = getCurrentUserId()
+    const like = `%${q.toLowerCase()}%`
+    const cap = Math.max(1, Math.min(limit, 30))
+
+    // 템플릿은 제외 — 특정 날짜로 이동할 수 없어 팔레트에서 열 대상이 아니다.
+    const taskRows = db
+      .prepare(
+        `SELECT * FROM tasks
+         WHERE user_id IS ? AND is_template = 0
+           AND (lower(title) LIKE ? OR lower(memo) LIKE ? OR lower(completion_note) LIKE ?)
+         ORDER BY (is_completed = 0) DESC, date DESC
+         LIMIT ?`
+      )
+      .all(uid, like, like, like, cap)
+      .map(rowToTask)
+
+    const noteRows = db
+      .prepare(
+        `SELECT id, title, content, updated_at FROM notes
+         WHERE user_id IS ? AND (lower(title) LIKE ? OR lower(content) LIKE ?)
+         ORDER BY updated_at DESC
+         LIMIT ?`
+      )
+      .all(uid, like, like, cap)
+
+    const memoRows = db
+      .prepare(
+        `SELECT date, good, bad, next FROM see_memos
+         WHERE user_id IS ?
+           AND (lower(good) LIKE ? OR lower(bad) LIKE ? OR lower(next) LIKE ?)
+         ORDER BY date DESC
+         LIMIT ?`
+      )
+      .all(uid, like, like, like, cap)
+
+    return {
+      tasks: taskRows.map((t) => ({
+        id: t.id,
+        title: t.title,
+        date: t.date,
+        end_date: t.end_date || null,
+        is_completed: !!t.is_completed,
+        is_held: !!t.held_at,
+        category: t.category || null,
+        snippet: snippetAround(t.memo || t.completion_note || '', q)
+      })),
+      notes: noteRows.map((n) => ({
+        id: n.id,
+        title: n.title || '제목 없음',
+        updated_at: n.updated_at,
+        snippet: snippetAround(n.content || '', q)
+      })),
+      memos: memoRows.map((m) => {
+        const field = ['good', 'bad', 'next'].find((k) =>
+          (m[k] || '').toLowerCase().includes(q.toLowerCase())
+        )
+        return {
+          date: m.date,
+          field: field || 'good',
+          snippet: snippetAround(m[field || 'good'] || '', q)
+        }
+      })
+    }
   },
 
   getPoolTasks(poolKey) {
@@ -1303,7 +1392,7 @@ export default {
 
   // 트래커에서 직접 새 습관 생성 — 반복 템플릿(is_habit=1)만 만든다(인스턴스는 토글/자동생성).
   // weekly_goal이 있으면 '주 N회 목표형' (고정 요일 없음 → repeat_type='daily'로 두되 자동 인스턴스 안 생김).
-  createHabit({ title, color = null, repeat_type = 'daily', repeat_days = null, weekly_goal = null }) {
+  createHabit({ title, color = null, repeat_type = 'daily', repeat_days = null, weekly_goal = null, start_date = null, remind_at = null }) {
     const db = getDb()
     const uid = getCurrentUserId()
     const now = nowIso()
@@ -1320,10 +1409,12 @@ export default {
     const order_index = (minRow?.m ?? 0) - 1
     const template = {
       id: generateId(), user_id: uid,
-      title: String(title || '').trim() || '새 습관', memo: '', date: todayStrLocal(), end_date: null,
+      title: String(title || '').trim() || '새 습관', memo: '',
+      date: /^\d{4}-\d{2}-\d{2}$/.test(start_date || '') ? start_date : todayStrLocal(),
+      end_date: null,
       is_completed: false, is_in_progress: false, is_starred: false,
       repeat_type: rtype, repeat_days: resolvedDays, order_index,
-      remind_at: null, color, category: null, is_habit: true, weekly_goal: goal,
+      remind_at: remind_at || null, color, category: null, is_habit: true, weekly_goal: goal,
       start_time: null, end_time: null,
       is_template: true, parent_id: null,
       skipped_dates: [], rollover_source_id: null,
@@ -1337,12 +1428,17 @@ export default {
     return rowToTask(db.prepare('SELECT * FROM tasks WHERE id=?').get(template.id))
   },
 
-  // 습관 편집 — 템플릿의 title/color/반복/목표를 갱신하고 title/color는 인스턴스에도 전파.
-  updateHabit(templateId, { title, color, repeat_type, repeat_days, weekly_goal }) {
+  // 습관/반복 일정 편집 — 템플릿의 title/color/반복규칙/목표/시작일/알림을 갱신.
+  // title·color·remind_at은 인스턴스에도 전파한다.
+  // start_date(=템플릿의 date)는 weekly의 '요일', monthly의 '며칠'을 결정하므로 편집 대상.
+  // 규칙이 바뀌면 이미 만들어진 미래(오늘 이후) 미완료 인스턴스 중 새 규칙에 맞지 않는 것을 정리한다.
+  // (안 그러면 '매주 화 → 매주 목'으로 바꿔도 화요일 인스턴스가 캘린더에 남는다.)
+  updateHabit(templateId, { title, color, repeat_type, repeat_days, weekly_goal, start_date, remind_at }) {
     const db = getDb()
     const row = db.prepare(`SELECT * FROM tasks WHERE id = ? AND is_template = 1`).get(templateId)
     if (!row) return null
     const now = nowIso()
+    const today = todayStrLocal()
     const goal = weekly_goal && weekly_goal > 0 ? Math.round(weekly_goal) : null
     const rtype = goal ? 'daily' : (repeat_type || 'daily')
     const resolvedDays =
@@ -1350,16 +1446,34 @@ export default {
         ? repeat_days
         : null
     const cleanTitle = String(title ?? '').trim() || '새 습관'
+    const nextDate = /^\d{4}-\d{2}-\d{2}$/.test(start_date || '') ? start_date : row.date
+    const nextRemind = remind_at === undefined ? (row.remind_at || null) : (remind_at || null)
     db.transaction(() => {
       db.prepare(
-        `UPDATE tasks SET title = ?, color = ?, repeat_type = ?, repeat_days = ?, weekly_goal = ?, updated_at = ?
+        `UPDATE tasks SET title = ?, color = ?, repeat_type = ?, repeat_days = ?, weekly_goal = ?,
+                         date = ?, remind_at = ?, updated_at = ?
          WHERE id = ?`
-      ).run(cleanTitle, color ?? null, rtype, resolvedDays ? JSON.stringify(resolvedDays) : null, goal, now, templateId)
-      // title/color는 day/week 뷰의 인스턴스에도 반영
-      db.prepare(`UPDATE tasks SET title = ?, color = ?, updated_at = ? WHERE parent_id = ?`)
-        .run(cleanTitle, color ?? null, now, templateId)
-      const after = db.prepare('SELECT * FROM tasks WHERE id=?').get(templateId)
-      enqueueSync(db, 'tasks', 'upsert', templateId, taskRowToPayload(after))
+      ).run(
+        cleanTitle, color ?? null, rtype, resolvedDays ? JSON.stringify(resolvedDays) : null, goal,
+        nextDate, nextRemind, now, templateId
+      )
+      // title/color/알림은 day/week 뷰의 인스턴스에도 반영
+      db.prepare(`UPDATE tasks SET title = ?, color = ?, remind_at = ?, updated_at = ? WHERE parent_id = ?`)
+        .run(cleanTitle, color ?? null, nextRemind, now, templateId)
+      // 새 규칙에 안 맞는 미래 인스턴스 정리 (완료 기록은 건드리지 않는다)
+      const after = rowToTask(db.prepare('SELECT * FROM tasks WHERE id=?').get(templateId))
+      const futureRows = db
+        .prepare('SELECT id, date FROM tasks WHERE parent_id = ? AND date > ? AND is_completed = 0')
+        .all(templateId, today)
+      const stale = futureRows.filter((r) => !shouldRepeatOnDate(after, r.date))
+      if (stale.length > 0) {
+        const del = db.prepare('DELETE FROM tasks WHERE id = ?')
+        for (const r of stale) {
+          del.run(r.id)
+          enqueueSync(db, 'tasks', 'delete', r.id, null)
+        }
+      }
+      enqueueSync(db, 'tasks', 'upsert', templateId, taskRowToPayload(db.prepare('SELECT * FROM tasks WHERE id=?').get(templateId)))
       const insts = db.prepare('SELECT * FROM tasks WHERE parent_id = ?').all(templateId)
       for (const r of insts) enqueueSync(db, 'tasks', 'upsert', r.id, taskRowToPayload(r))
     })()
@@ -1383,18 +1497,44 @@ export default {
   },
 
   // 습관 완전 삭제 — 템플릿 + 모든 인스턴스(과거/미래)를 제거한다.
+  // 잔디·스트릭이 통째로 사라지는 되돌릴 수 없는 작업이라, 삭제한 행 전체를
+  // snapshot으로 돌려준다. 호출자가 이걸 restoreHabit()에 그대로 넘기면 복구된다.
   deleteHabit(templateId) {
     const db = getDb()
     const row = db.prepare(`SELECT * FROM tasks WHERE id = ? AND is_template = 1`).get(templateId)
-    if (!row) return { id: templateId }
+    if (!row) return { id: templateId, snapshot: null }
+    const instRows = db.prepare('SELECT * FROM tasks WHERE parent_id = ?').all(templateId)
+    const snapshot = {
+      template: rowToTask(row),
+      instances: instRows.map(rowToTask)
+    }
     db.transaction(() => {
-      const instRows = db.prepare('SELECT id FROM tasks WHERE parent_id = ?').all(templateId)
       db.prepare('DELETE FROM tasks WHERE parent_id = ?').run(templateId)
       for (const r of instRows) enqueueSync(db, 'tasks', 'delete', r.id, null)
       db.prepare('DELETE FROM tasks WHERE id = ?').run(templateId)
       enqueueSync(db, 'tasks', 'delete', templateId, null)
     })()
-    return { id: templateId }
+    return { id: templateId, snapshot }
+  },
+
+  // 삭제 취소 — deleteHabit이 준 snapshot을 원래 id 그대로 되살린다.
+  // id를 보존해야 잔디(인스턴스의 parent_id)와 통계가 그대로 붙는다.
+  restoreHabit(snapshot) {
+    if (!snapshot || !snapshot.template) return null
+    const db = getDb()
+    const uid = getCurrentUserId()
+    const rows = [snapshot.template, ...(snapshot.instances || [])]
+    db.transaction(() => {
+      for (const t of rows) {
+        // 이미 같은 id가 있으면(중복 복구 클릭 등) 건너뛴다.
+        if (db.prepare('SELECT 1 FROM tasks WHERE id = ?').get(t.id)) continue
+        const restored = { ...t, user_id: uid }
+        insertTaskRow(db, restored)
+        enqueueSync(db, 'tasks', 'upsert', restored.id, taskRowToPayload(restored))
+      }
+    })()
+    const after = db.prepare('SELECT * FROM tasks WHERE id = ?').get(snapshot.template.id)
+    return after ? rowToTask(after) : null
   },
 
   // ── Categories ───────────────────────────────────────────

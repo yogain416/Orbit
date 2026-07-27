@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
 import { getTodayStr } from '../utils/date'
-import { DEFAULT_CATEGORIES, getCategoryById } from '../utils/categories'
+import { DEFAULT_CATEGORIES, getCategoryById, categoryStyle } from '../utils/categories'
 
 // 며칠 전부터 보류 중인지 라벨
 function heldAgoLabel(heldAt, todayStr) {
@@ -88,8 +88,8 @@ export default function HoldView() {
                       )}
                       {catInfo && (
                         <span
-                          style={{ backgroundColor: catInfo.color + '20', color: catInfo.color }}
-                          className="ml-1.5 text-xs px-1.5 py-0.5 rounded-full font-normal"
+                          style={categoryStyle(catInfo.color)}
+                          className="cat-pill ml-1.5 text-xs px-1.5 py-0.5 rounded-full font-normal"
                         >
                           {catInfo.label}
                         </span>
