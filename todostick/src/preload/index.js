@@ -80,7 +80,8 @@ contextBridge.exposeInMainWorld('api', {
     reorder: (orderedIds) => ipcRenderer.invoke('habits:reorder', orderedIds),
     getRecurring: () => ipcRenderer.invoke('habits:getRecurring'),
     setIsHabit: (templateId, isHabit) => ipcRenderer.invoke('habits:setIsHabit', templateId, isHabit),
-    delete: (templateId) => ipcRenderer.invoke('habits:delete', templateId)
+    delete: (templateId) => ipcRenderer.invoke('habits:delete', templateId),
+    restore: (snapshot) => ipcRenderer.invoke('habits:restore', snapshot)
   },
   env: {
     info: () => ipcRenderer.invoke('env:info')

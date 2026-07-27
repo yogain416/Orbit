@@ -700,6 +700,13 @@ ipcMain.handle('habits:setIsHabit', (_, templateId, isHabit) => {
   triggerSyncFlush()
   return result
 })
+ipcMain.handle('habits:restore', (_, snapshot) => {
+  const result = db.restoreHabit(snapshot)
+  mainWindow?.webContents.send('tasks:refresh')
+  stickerWindow?.webContents.send('tasks:refresh')
+  triggerSyncFlush()
+  return result
+})
 ipcMain.handle('habits:delete', (_, templateId) => {
   const result = db.deleteHabit(templateId)
   mainWindow?.webContents.send('tasks:refresh')

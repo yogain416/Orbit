@@ -986,6 +986,39 @@ describe('database (SQLite-backed)', () => {
       expect(testDb.prepare('SELECT count(*) as c FROM tasks WHERE id=? OR parent_id=?').get(h.id, h.id).c).toBe(0)
     })
 
+    it('deleteHabit → restoreHabit — 같은 id로 잔디 기록까지 되살아난다', () => {
+      const h = database.createHabit({ title: '되살릴습관', color: 'blue', repeat_type: 'daily' })
+      database.toggleHabitOnDate(h.id, today, '오늘 메모')
+      database.toggleHabitOnDate(h.id, ago(2))
+      database.setHabitSkip(h.id, ago(1), true)
+
+      const { snapshot } = database.deleteHabit(h.id)
+      expect(snapshot.template.title).toBe('되살릴습관')
+      expect(snapshot.instances).toHaveLength(2)
+      expect(testDb.prepare('SELECT count(*) c FROM tasks WHERE id=? OR parent_id=?').get(h.id, h.id).c).toBe(0)
+
+      const restored = database.restoreHabit(snapshot)
+      // id 보존 — 인스턴스의 parent_id가 그대로 붙어야 잔디가 복구된다
+      expect(restored.id).toBe(h.id)
+      expect(restored.color).toBe('blue')
+      expect(restored.skipped_dates).toContain(ago(1))
+      const insts = testDb.prepare('SELECT * FROM tasks WHERE parent_id=? ORDER BY date').all(h.id)
+      expect(insts).toHaveLength(2)
+      expect(insts.find((r) => r.date === today).completion_note).toBe('오늘 메모')
+      // 매트릭스에도 done으로 다시 잡힌다
+      const row = database.getHabitMatrix(ago(5), today).find((m) => m.template.id === h.id)
+      expect(row.days.find((d) => d.date === ago(2)).status).toBe('done')
+    })
+
+    it('restoreHabit — 중복 호출해도 행이 늘어나지 않는다', () => {
+      const h = database.createHabit({ title: '중복복구', repeat_type: 'daily' })
+      database.toggleHabitOnDate(h.id, today)
+      const { snapshot } = database.deleteHabit(h.id)
+      database.restoreHabit(snapshot)
+      database.restoreHabit(snapshot)
+      expect(testDb.prepare('SELECT count(*) c FROM tasks WHERE id=? OR parent_id=?').get(h.id, h.id).c).toBe(2)
+    })
+
     it('getRecurringTemplates → 습관+일반 반복 모두, next_date·is_habit 포함', () => {
       database.createHabit({ title: '습관A', repeat_type: 'daily' })
       // 일반 반복(비습관) 템플릿 — createTask로 생성

@@ -1497,18 +1497,44 @@ export default {
   },
 
   // 습관 완전 삭제 — 템플릿 + 모든 인스턴스(과거/미래)를 제거한다.
+  // 잔디·스트릭이 통째로 사라지는 되돌릴 수 없는 작업이라, 삭제한 행 전체를
+  // snapshot으로 돌려준다. 호출자가 이걸 restoreHabit()에 그대로 넘기면 복구된다.
   deleteHabit(templateId) {
     const db = getDb()
     const row = db.prepare(`SELECT * FROM tasks WHERE id = ? AND is_template = 1`).get(templateId)
-    if (!row) return { id: templateId }
+    if (!row) return { id: templateId, snapshot: null }
+    const instRows = db.prepare('SELECT * FROM tasks WHERE parent_id = ?').all(templateId)
+    const snapshot = {
+      template: rowToTask(row),
+      instances: instRows.map(rowToTask)
+    }
     db.transaction(() => {
-      const instRows = db.prepare('SELECT id FROM tasks WHERE parent_id = ?').all(templateId)
       db.prepare('DELETE FROM tasks WHERE parent_id = ?').run(templateId)
       for (const r of instRows) enqueueSync(db, 'tasks', 'delete', r.id, null)
       db.prepare('DELETE FROM tasks WHERE id = ?').run(templateId)
       enqueueSync(db, 'tasks', 'delete', templateId, null)
     })()
-    return { id: templateId }
+    return { id: templateId, snapshot }
+  },
+
+  // 삭제 취소 — deleteHabit이 준 snapshot을 원래 id 그대로 되살린다.
+  // id를 보존해야 잔디(인스턴스의 parent_id)와 통계가 그대로 붙는다.
+  restoreHabit(snapshot) {
+    if (!snapshot || !snapshot.template) return null
+    const db = getDb()
+    const uid = getCurrentUserId()
+    const rows = [snapshot.template, ...(snapshot.instances || [])]
+    db.transaction(() => {
+      for (const t of rows) {
+        // 이미 같은 id가 있으면(중복 복구 클릭 등) 건너뛴다.
+        if (db.prepare('SELECT 1 FROM tasks WHERE id = ?').get(t.id)) continue
+        const restored = { ...t, user_id: uid }
+        insertTaskRow(db, restored)
+        enqueueSync(db, 'tasks', 'upsert', restored.id, taskRowToPayload(restored))
+      }
+    })()
+    const after = db.prepare('SELECT * FROM tasks WHERE id = ?').get(snapshot.template.id)
+    return after ? rowToTask(after) : null
   },
 
   // ── Categories ───────────────────────────────────────────

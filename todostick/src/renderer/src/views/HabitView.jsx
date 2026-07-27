@@ -363,6 +363,7 @@ export default function HabitView() {
   const [editAllowGoal, setEditAllowGoal] = useState(true)
   const [showPaused, setShowPaused] = useState(false)
   const [dragIdx, setDragIdx] = useState(null)
+  const [toast, setToast] = useState(null)
   const todayStr = getTodayStr()
 
   const range = useMemo(() => getDateRangeBack(TOTAL_DAYS), [])
@@ -399,13 +400,24 @@ export default function HabitView() {
     load()
   }
 
+  // 삭제는 되돌릴 수 있다 — main이 돌려준 snapshot을 토스트에 들고 있다가 restore로 복구.
   const handleDelete = async (templateId, title) => {
-    const ok = window.confirm(
-      `'${title}' 습관을 삭제할까요?\n\n잔디·스트릭 기록이 모두 사라지며 되돌릴 수 없습니다.\n잠시 쉬려는 거라면 '중지'를 사용하세요.`
-    )
-    if (!ok) return
-    await window.api.habits.delete(templateId)
+    const { snapshot } = await window.api.habits.delete(templateId)
+    window.api.tasks.notifyChanged()
     load()
+    const short = title.length > 14 ? title.slice(0, 14) + '…' : title
+    setToast({
+      msg: `'${short}' 습관 삭제 — 잔디 기록도 함께`,
+      undo: snapshot
+        ? async () => {
+            await window.api.habits.restore(snapshot)
+            window.api.tasks.notifyChanged()
+            setToast(null)
+            load()
+          }
+        : null
+    })
+    setTimeout(() => setToast((t) => (t && t.undo ? null : t)), 7000)
   }
 
   const handleNote = async (h) => {
@@ -429,13 +441,24 @@ export default function HabitView() {
   }
   const openCreate = () => { setEditAllowGoal(true); setEditing(null) }
 
-  // 시리즈 전체 삭제 (과거 기록 포함)
+  // 시리즈 전체 삭제 (과거 기록 포함) — 습관 삭제와 같은 snapshot 복구 경로를 쓴다.
   const handleDeleteSeries = async (templateId, title) => {
-    const ok = window.confirm(`'${title}' 반복 일정을 통째로 삭제할까요?\n\n템플릿과 모든 반복 인스턴스가 사라지며 되돌릴 수 없습니다.`)
-    if (!ok) return
-    await window.api.habits.delete(templateId)
+    const { snapshot } = await window.api.habits.delete(templateId)
     window.api.tasks.notifyChanged()
     load()
+    const short = title.length > 14 ? title.slice(0, 14) + '…' : title
+    setToast({
+      msg: `'${short}' 반복 시리즈 삭제 — 과거 인스턴스 포함`,
+      undo: snapshot
+        ? async () => {
+            await window.api.habits.restore(snapshot)
+            window.api.tasks.notifyChanged()
+            setToast(null)
+            load()
+          }
+        : null
+    })
+    setTimeout(() => setToast((t) => (t && t.undo ? null : t)), 7000)
   }
 
   // 오늘 이후만 삭제 — 지난 기록은 남기고 앞으로의 반복만 끊는다.
@@ -660,6 +683,26 @@ export default function HabitView() {
 
       {editing !== undefined && (
         <HabitEditModal habit={editing} allowGoal={editAllowGoal} onClose={() => setEditing(undefined)} onSaved={load} />
+      )}
+
+      {/* 삭제 취소 토스트 — 잔디 기록까지 복구된다 */}
+      {toast && (
+        <div
+          onClick={() => { if (!toast.undo) setToast(null) }}
+          className={`fixed bottom-12 left-1/2 -translate-x-1/2 bg-slate-800 text-white px-4 py-2 rounded-xl flex items-center gap-3 shadow-lg text-sm z-50 ${
+            toast.undo ? '' : 'cursor-pointer hover:bg-slate-700 transition-colors'
+          }`}
+        >
+          <span>{toast.msg}</span>
+          {toast.undo && (
+            <button
+              onClick={(e) => { e.stopPropagation(); toast.undo() }}
+              className="text-indigo-300 hover:text-indigo-200 font-semibold flex-shrink-0"
+            >
+              취소
+            </button>
+          )}
+        </div>
       )}
     </div>
   )
