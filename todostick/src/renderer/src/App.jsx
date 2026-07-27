@@ -7,6 +7,7 @@ import TimeBlockView from './views/TimeBlockView'
 import ReviewView from './views/ReviewView'
 import HabitView from './views/HabitView'
 import HoldView from './views/HoldView'
+import NotesView from './views/NotesView'
 import LoginView from './views/LoginView'
 import TaskModal from './components/TaskModal'
 import StickerPopup from './components/StickerPopup'
@@ -16,7 +17,7 @@ import SyncStatusBadge from './components/SyncStatusBadge'
 import ReminderToastContainer, { playFunSound } from './components/ReminderToast'
 import { formatDate, getTodayStr } from './utils/date'
 
-const VIEWS = ['일별', '주별', '월별', '타임블록', '습관', '보류', '리뷰', '기록']
+const VIEWS = ['일별', '주별', '월별', '타임블록', '습관', '보류', '메모', '리뷰', '기록']
 
 export default function App() {
   const isSticker = window.location.hash === '#sticker'
@@ -63,6 +64,8 @@ function MainApp({ user }) {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [toasts, setToasts] = useState([])
   const [envInfo, setEnvInfo] = useState({ isDev: false, dbPath: '' })
+  // 검색 팔레트에서 노트를 고르면 '메모' 뷰가 이 id를 소비해 해당 노트를 연다.
+  const [pendingNoteId, setPendingNoteId] = useState(null)
 
   useEffect(() => {
     window.api.env?.info().then(setEnvInfo).catch(() => {})
@@ -228,6 +231,12 @@ function MainApp({ user }) {
         )}
         {view === '습관' && <HabitView />}
         {view === '보류' && <HoldView />}
+        {view === '메모' && (
+          <NotesView
+            selectedId={pendingNoteId}
+            onSelectedConsumed={() => setPendingNoteId(null)}
+          />
+        )}
         {view === '리뷰' && <ReviewView />}
         {view === '기록' && <RecordsView />}
       </main>
