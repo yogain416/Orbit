@@ -781,6 +781,55 @@ describe('database (SQLite-backed)', () => {
     expect(aliveInst).toBeTruthy()
   })
 
+  // ── 전역 검색 (Ctrl+K 팔레트) ────────────────────────────────
+  describe('searchAll', () => {
+    it('할일 제목·메모 / 노트 / 회고를 함께 찾고, 미완료를 위로 올린다', () => {
+      database.createTask({ title: '보고서 초안 작성', date: '2026-05-20' })
+      const done = database.createTask({ title: '보고서 리뷰', date: '2026-05-18' })
+      database.toggleTask(done.id)
+      database.createTask({ title: '무관한 할일', memo: '보고서와 상관없음이라 적었지만 매칭됨', date: '2026-05-19' })
+      database.createNote({ title: '보고서 목차', content: '1. 서론\n2. 본론' })
+      database.setSeeMemo('2026-05-20', { good: '보고서 절반 완료', bad: '', next: '' })
+
+      const r = database.searchAll('보고서')
+      expect(r.tasks.length).toBeGreaterThanOrEqual(3)
+      // 미완료가 완료보다 앞
+      const doneIdx = r.tasks.findIndex((t) => t.is_completed)
+      expect(doneIdx).toBeGreaterThan(0)
+      expect(r.notes.map((n) => n.title)).toContain('보고서 목차')
+      expect(r.memos[0].date).toBe('2026-05-20')
+      expect(r.memos[0].field).toBe('good')
+    })
+
+    it('빈 검색어는 빈 결과, 없는 단어는 모두 빈 배열', () => {
+      database.createTask({ title: '아무거나', date: '2026-05-20' })
+      expect(database.searchAll('')).toEqual({ tasks: [], notes: [], memos: [] })
+      expect(database.searchAll('   ')).toEqual({ tasks: [], notes: [], memos: [] })
+      const none = database.searchAll('존재하지않는단어xyz')
+      expect(none.tasks).toHaveLength(0)
+      expect(none.notes).toHaveLength(0)
+      expect(none.memos).toHaveLength(0)
+    })
+
+    it('템플릿은 제외하고, 다른 user의 데이터는 검색되지 않는다', () => {
+      setCurrentUserId('user-A')
+      database.createTask({ title: 'A의 반복 회의', date: '2026-05-20', repeat_type: 'weekly' })
+      database.createNote({ title: 'A의 회의록', content: '' })
+      // 템플릿이 실제로 만들어졌는지 확인 (제외 대상)
+      expect(testDb.prepare('SELECT count(*) c FROM tasks WHERE is_template=1').get().c).toBe(1)
+
+      const mine = database.searchAll('회의')
+      expect(mine.tasks.every((t) => t.id !== null)).toBe(true)
+      expect(mine.tasks).toHaveLength(1) // 인스턴스 1건만, 템플릿 제외
+      expect(mine.notes).toHaveLength(1)
+
+      setCurrentUserId('user-B')
+      const theirs = database.searchAll('회의')
+      expect(theirs.tasks).toHaveLength(0)
+      expect(theirs.notes).toHaveLength(0)
+    })
+  })
+
   // ── 습관 트래커 (중지/삭제/skip/주N회/편집/정렬) ──────────────
   describe('습관 트래커', () => {
     const today = (() => {
@@ -862,6 +911,63 @@ describe('database (SQLite-backed)', () => {
       expect(inst.color).toBe('purple')
     })
 
+    it('updateHabit → 시작일(요일 기준)·알림 변경 + 규칙에 안 맞는 미래 인스턴스 정리', () => {
+      // 지난 화요일 시작의 '매주' 반복 — 미래 화요일 인스턴스를 미리 만들어 둔다.
+      const tue = (() => {
+        const d = new Date()
+        d.setDate(d.getDate() - 14)
+        d.setDate(d.getDate() + ((2 - d.getDay() + 7) % 7)) // 화요일로 맞춤
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+      })()
+      const h = database.createHabit({ title: '주간회의', repeat_type: 'weekly', start_date: tue })
+      expect(testDb.prepare('SELECT date FROM tasks WHERE id=?').get(h.id).date).toBe(tue)
+      const ahead = (() => {
+        const d = new Date()
+        d.setDate(d.getDate() + 30)
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+      })()
+      database.getTasksByRange(today, ahead)
+      const futureTue = testDb
+        .prepare('SELECT count(*) as c FROM tasks WHERE parent_id=? AND date > ?')
+        .get(h.id, today).c
+      expect(futureTue).toBeGreaterThan(0)
+
+      // 시작일을 이틀 뒤(목요일)로 옮기고 알림 설정 → 화요일 미래 인스턴스는 사라져야
+      const thu = (() => {
+        const d = new Date(tue + 'T00:00:00')
+        d.setDate(d.getDate() + 2)
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+      })()
+      database.updateHabit(h.id, {
+        title: '주간회의', color: null, repeat_type: 'weekly', repeat_days: null, weekly_goal: null,
+        start_date: thu, remind_at: '09:30'
+      })
+      const tmpl = testDb.prepare('SELECT * FROM tasks WHERE id=?').get(h.id)
+      expect(tmpl.date).toBe(thu)
+      expect(tmpl.remind_at).toBe('09:30')
+      const staleFuture = testDb
+        .prepare('SELECT date FROM tasks WHERE parent_id=? AND date > ?')
+        .all(h.id, today)
+        .filter((r) => new Date(r.date + 'T00:00:00').getDay() !== 4)
+      expect(staleFuture).toEqual([])
+    })
+
+    it('updateHabit → 완료된 미래 기록은 규칙이 바뀌어도 보존', () => {
+      const h = database.createHabit({ title: '보존', repeat_type: 'daily' })
+      const tomorrow = (() => {
+        const d = new Date()
+        d.setDate(d.getDate() + 1)
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+      })()
+      database.toggleHabitOnDate(h.id, tomorrow) // 완료 기록
+      database.updateHabit(h.id, {
+        title: '보존', color: null, repeat_type: 'daily', repeat_days: null, weekly_goal: 3
+      })
+      const kept = testDb.prepare('SELECT * FROM tasks WHERE parent_id=? AND date=?').get(h.id, tomorrow)
+      expect(kept).toBeTruthy()
+      expect(kept.is_completed).toBe(1)
+    })
+
     it('reorderHabits → order_index 배열 순서대로 재부여', () => {
       const a = database.createHabit({ title: 'A', repeat_type: 'daily' })
       const b = database.createHabit({ title: 'B', repeat_type: 'daily' })
@@ -878,6 +984,39 @@ describe('database (SQLite-backed)', () => {
       database.toggleHabitOnDate(h.id, ago(1))
       database.deleteHabit(h.id)
       expect(testDb.prepare('SELECT count(*) as c FROM tasks WHERE id=? OR parent_id=?').get(h.id, h.id).c).toBe(0)
+    })
+
+    it('deleteHabit → restoreHabit — 같은 id로 잔디 기록까지 되살아난다', () => {
+      const h = database.createHabit({ title: '되살릴습관', color: 'blue', repeat_type: 'daily' })
+      database.toggleHabitOnDate(h.id, today, '오늘 메모')
+      database.toggleHabitOnDate(h.id, ago(2))
+      database.setHabitSkip(h.id, ago(1), true)
+
+      const { snapshot } = database.deleteHabit(h.id)
+      expect(snapshot.template.title).toBe('되살릴습관')
+      expect(snapshot.instances).toHaveLength(2)
+      expect(testDb.prepare('SELECT count(*) c FROM tasks WHERE id=? OR parent_id=?').get(h.id, h.id).c).toBe(0)
+
+      const restored = database.restoreHabit(snapshot)
+      // id 보존 — 인스턴스의 parent_id가 그대로 붙어야 잔디가 복구된다
+      expect(restored.id).toBe(h.id)
+      expect(restored.color).toBe('blue')
+      expect(restored.skipped_dates).toContain(ago(1))
+      const insts = testDb.prepare('SELECT * FROM tasks WHERE parent_id=? ORDER BY date').all(h.id)
+      expect(insts).toHaveLength(2)
+      expect(insts.find((r) => r.date === today).completion_note).toBe('오늘 메모')
+      // 매트릭스에도 done으로 다시 잡힌다
+      const row = database.getHabitMatrix(ago(5), today).find((m) => m.template.id === h.id)
+      expect(row.days.find((d) => d.date === ago(2)).status).toBe('done')
+    })
+
+    it('restoreHabit — 중복 호출해도 행이 늘어나지 않는다', () => {
+      const h = database.createHabit({ title: '중복복구', repeat_type: 'daily' })
+      database.toggleHabitOnDate(h.id, today)
+      const { snapshot } = database.deleteHabit(h.id)
+      database.restoreHabit(snapshot)
+      database.restoreHabit(snapshot)
+      expect(testDb.prepare('SELECT count(*) c FROM tasks WHERE id=? OR parent_id=?').get(h.id, h.id).c).toBe(2)
     })
 
     it('getRecurringTemplates → 습관+일반 반복 모두, next_date·is_habit 포함', () => {

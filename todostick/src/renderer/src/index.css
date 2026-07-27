@@ -43,6 +43,31 @@ h1, h2, h3, h4, h5, h6 {
 /* 다크모드 — 폼 컨트롤(date/time picker 등) 네이티브 위젯도 어둡게 */
 .dark { color-scheme: dark; }
 
+/* ──────────────────────────────────────────────────────────────────
+   카테고리 색상 pill — 색은 인라인 style의 --cat(hex)로 주입되고,
+   배경/글자 명도는 여기서 테마별로 계산한다.
+   다크에선 원색 그대로 쓰면(특히 blue/indigo/purple) 어두운 배경에 묻히므로
+   글자를 흰색 쪽으로 섞어 밝히고 배경 알파를 올려 대비를 확보한다.
+   ────────────────────────────────────────────────────────────────── */
+.cat-pill {
+  background-color: color-mix(in srgb, var(--cat) 16%, transparent);
+  color: color-mix(in srgb, var(--cat) 88%, #0f172a);
+  border-color: transparent;
+}
+.cat-pill--on {
+  background-color: color-mix(in srgb, var(--cat) 28%, transparent);
+  border-color: var(--cat);
+}
+.dark .cat-pill {
+  background-color: color-mix(in srgb, var(--cat) 26%, transparent);
+  color: color-mix(in srgb, var(--cat) 55%, #ffffff);
+  border-color: transparent;
+}
+.dark .cat-pill--on {
+  background-color: color-mix(in srgb, var(--cat) 40%, transparent);
+  border-color: color-mix(in srgb, var(--cat) 70%, #ffffff);
+}
+
 /* 텍스트 2줄 이상 숨김 */
 .line-clamp-2 {
   display: -webkit-box;
