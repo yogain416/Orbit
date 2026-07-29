@@ -214,6 +214,7 @@ function markRolledAt(db, ids, now) {
 
 const TASK_COLS = [
   'id', 'user_id', 'title', 'memo', 'date', 'end_date', 'is_completed', 'is_in_progress', 'is_starred',
+  'priority',
   'repeat_type', 'repeat_days', 'order_index', 'remind_at', 'color', 'category', 'is_habit',
   'weekly_goal',
   'start_time', 'end_time', 'is_template', 'parent_id', 'skipped_dates', 'rollover_source_id',
@@ -223,11 +224,28 @@ const TASK_COLS = [
 const BOOL_COLS = new Set(['is_completed', 'is_in_progress', 'is_starred', 'is_habit', 'is_template'])
 const ARRAY_COLS = new Set(['repeat_days', 'skipped_dates'])
 
+// 우선순위 단계 — 0=없음 1=낮음 2=보통 3=높음. renderer/src/utils/priority.js와 값이 같아야 한다.
+const PRIORITY_MIN = 0
+const PRIORITY_MAX = 3
+const PRIORITY_STARRED = 3 // is_starred로 미러링되는 단계
+
+// 외부 입력(IPC/구 DB row)을 안전한 우선순위 정수로 정규화. 범위 밖·비정수는 0.
+function normalizePriority(value) {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return PRIORITY_MIN
+  const i = Math.round(n)
+  if (i < PRIORITY_MIN) return PRIORITY_MIN
+  if (i > PRIORITY_MAX) return PRIORITY_MAX
+  return i
+}
+
 // SQLite row → JS task object (boolean/array 디시리얼라이즈)
 function rowToTask(row) {
   if (!row) return null
   const t = { ...row }
   for (const c of BOOL_COLS) t[c] = !!t[c]
+  // priority는 v7 이전 row나 INSERT 시 누락된 row에서 NULL로 올 수 있다 → 항상 정수로.
+  t.priority = normalizePriority(t.priority)
   for (const c of ARRAY_COLS) {
     if (t[c]) {
       try {
@@ -244,6 +262,8 @@ function rowToTask(row) {
 
 // JS value → SQLite-storable value (boolean → 0/1, array → JSON string)
 function valForCol(col, value) {
+  // priority는 NULL을 두지 않는다 — 미지정/불량 입력도 0(없음)으로 떨어뜨린다.
+  if (col === 'priority') return normalizePriority(value)
   if (value === undefined) return null
   if (value === null) return null
   if (BOOL_COLS.has(col)) return value ? 1 : 0
@@ -264,6 +284,16 @@ function enqueueSync(db, tableName, op, rowId, payload) {
 }
 
 // 로컬 row 전체를 sync payload로 직렬화 (boolean/array 정규화).
+// 색상 태그 이름 map 읽기 — { red: '긴급 대응', ... }. 이름 없는 색은 키가 없다.
+function readColorLabels() {
+  const db = getDb()
+  const uid = getCurrentUserId()
+  const rows = db.prepare('SELECT color, label FROM color_labels WHERE user_id IS ?').all(uid)
+  const map = {}
+  for (const r of rows) map[r.color] = r.label
+  return map
+}
+
 function taskRowToPayload(row) {
   const t = rowToTask(row)
   return t
@@ -417,8 +447,9 @@ function sortDayTasks(a, b) {
   const aInProg = !!a.is_in_progress && !aDone
   const bInProg = !!b.is_in_progress && !bDone
   if (aInProg !== bInProg) return aInProg ? -1 : 1
-  const star = (b.is_starred ? 1 : 0) - (a.is_starred ? 1 : 0)
-  if (star) return star
+  // 우선순위 높은 순 (v1.14.0). 예전 ★ 비교의 일반화 — ★는 priority 3의 미러라 상위호환.
+  const pri = normalizePriority(b.priority) - normalizePriority(a.priority)
+  if (pri) return pri
   if (a.order_index !== b.order_index) return a.order_index - b.order_index
   return (a.created_at || '').localeCompare(b.created_at || '')
 }
@@ -433,8 +464,8 @@ function sortMultiDayTasks(a, b) {
   const aInProg = !!a.is_in_progress && !aDone
   const bInProg = !!b.is_in_progress && !bDone
   if (aInProg !== bInProg) return aInProg ? -1 : 1
-  const star = (b.is_starred ? 1 : 0) - (a.is_starred ? 1 : 0)
-  if (star) return star
+  const pri = normalizePriority(b.priority) - normalizePriority(a.priority)
+  if (pri) return pri
   return a.order_index - b.order_index
 }
 
@@ -720,10 +751,12 @@ export default {
     category = null,
     is_habit = false,
     start_time = null,
-    end_time = null
+    end_time = null,
+    priority = 0
   }) {
     const db = getDb()
     const uid = getCurrentUserId()
+    const pri = normalizePriority(priority)
     const habit = repeat_type !== 'none' && !!is_habit
     const isPoolKey = typeof date === 'string' && (date.startsWith('M:') || date.startsWith('W:'))
     const resolvedEndDate =
@@ -734,7 +767,8 @@ export default {
       const task = {
         id: generateId(), user_id: uid,
         title, memo, date, end_date: resolvedEndDate,
-        is_completed: false, is_in_progress: false, is_starred: false,
+        is_completed: false, is_in_progress: false,
+        is_starred: pri === PRIORITY_STARRED, priority: pri,
         repeat_type, repeat_days: null, order_index,
         remind_at, color, category, is_habit: false,
         start_time, end_time,
@@ -756,7 +790,8 @@ export default {
     const template = {
       id: templateId, user_id: uid,
       title, memo, date, end_date: null,
-      is_completed: false, is_in_progress: false, is_starred: false,
+      is_completed: false, is_in_progress: false,
+      is_starred: pri === PRIORITY_STARRED, priority: pri,
       repeat_type, repeat_days: resolvedRepeatDays, order_index,
       remind_at, color, category, is_habit: habit,
       start_time, end_time,
@@ -768,7 +803,8 @@ export default {
     const instance = {
       id: generateId(), user_id: uid,
       title, memo, date, end_date: null,
-      is_completed: false, is_in_progress: false, is_starred: false,
+      is_completed: false, is_in_progress: false,
+      is_starred: pri === PRIORITY_STARRED, priority: pri,
       repeat_type, repeat_days: null, order_index,
       remind_at, color, category, is_habit: habit,
       start_time, end_time,
@@ -813,6 +849,15 @@ export default {
       if (key === 'user_id') continue // 소유자 변경 차단
       setKeys.push(`${key} = ?`)
       params.push(valForCol(key, val))
+    }
+    // priority를 바꾸면 미러인 is_starred도 같이 맞춘다.
+    // fields에 is_starred가 직접 들어온 경우엔 그쪽을 존중(같은 컬럼 중복 SET 방지).
+    if (
+      Object.prototype.hasOwnProperty.call(fields, 'priority') &&
+      !Object.prototype.hasOwnProperty.call(fields, 'is_starred')
+    ) {
+      setKeys.push('is_starred = ?')
+      params.push(normalizePriority(fields.priority) === PRIORITY_STARRED ? 1 : 0)
     }
     setKeys.push('updated_at = ?')
     params.push(now)
@@ -929,6 +974,26 @@ export default {
     return rowToTask(db.prepare('SELECT * FROM tasks WHERE id=?').get(id))
   },
 
+  // 우선순위 지정 (v1.14.0) — 0=없음 1=낮음 2=보통 3=높음.
+  // is_starred는 priority===3의 미러로 함께 갱신한다. priority는 로컬 전용 컬럼이라
+  // (Supabase tasks에 없음) 다른 PC로는 is_starred만 넘어간다 — '높음'만 동기화되는 셈.
+  setPriority(id, value) {
+    const db = getDb()
+    const row = db.prepare('SELECT * FROM tasks WHERE id=?').get(id)
+    if (!row) return null
+    const priority = normalizePriority(value)
+    db.transaction(() => {
+      db.prepare(
+        `UPDATE tasks SET priority = ?, is_starred = ?, updated_at = ? WHERE id = ?`
+      ).run(priority, priority === PRIORITY_STARRED ? 1 : 0, nowIso(), id)
+      const after = db.prepare('SELECT * FROM tasks WHERE id=?').get(id)
+      enqueueSync(db, 'tasks', 'upsert', id, taskRowToPayload(after))
+    })()
+    return rowToTask(db.prepare('SELECT * FROM tasks WHERE id=?').get(id))
+  },
+
+  // 구 ★ 토글 — 스티커 창 등 기존 호출부 호환용. priority와 짝을 맞춰 갱신한다.
+  // ★ 켜기 = 높음(3), ★ 끄기 = 없음(0).
   setStarred(id, value) {
     const db = getDb()
     const row = db.prepare('SELECT * FROM tasks WHERE id=?').get(id)
@@ -936,8 +1001,8 @@ export default {
     const flag = value ? 1 : 0
     db.transaction(() => {
       db.prepare(
-        `UPDATE tasks SET is_starred = ?, updated_at = ? WHERE id = ?`
-      ).run(flag, nowIso(), id)
+        `UPDATE tasks SET is_starred = ?, priority = ?, updated_at = ? WHERE id = ?`
+      ).run(flag, flag ? PRIORITY_STARRED : PRIORITY_MIN, nowIso(), id)
       const after = db.prepare('SELECT * FROM tasks WHERE id=?').get(id)
       enqueueSync(db, 'tasks', 'upsert', id, taskRowToPayload(after))
     })()
@@ -1552,6 +1617,29 @@ export default {
     } catch {
       return []
     }
+  },
+
+  // ── 색상 태그 이름 (v1.14.0) ─────────────────────────────────
+  // { red: '긴급 대응', blue: '집중 필요', ... } 형태의 map으로 주고받는다.
+  // 이름이 없는 색은 키 자체가 없다 — 화면에선 예전처럼 색 띠만 보인다.
+  getColorLabels() {
+    return readColorLabels()
+  },
+
+  setColorLabels(labels) {
+    const db = getDb()
+    const uid = getCurrentUserId()
+    db.transaction(() => {
+      db.prepare('DELETE FROM color_labels WHERE user_id IS ?').run(uid)
+      const stmt = db.prepare('INSERT INTO color_labels (user_id, color, label) VALUES (?, ?, ?)')
+      for (const [color, rawLabel] of Object.entries(labels || {})) {
+        const label = typeof rawLabel === 'string' ? rawLabel.trim() : ''
+        // 빈 이름은 '이름 없음'과 같은 뜻 — 행을 만들지 않는다.
+        if (!color || !label) continue
+        stmt.run(uid, color, label.slice(0, 12))
+      }
+    })()
+    return readColorLabels()
   },
 
   setCategories(categories) {

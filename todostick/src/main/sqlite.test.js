@@ -32,7 +32,7 @@ describe('openDatabase', () => {
   it('tasks 테이블에 필수 컬럼 존재', () => {
     const cols = db.prepare('PRAGMA table_info(tasks)').all().map(r => r.name)
     const required = ['id', 'title', 'memo', 'date', 'end_date', 'is_completed', 'is_in_progress',
-      'is_starred', 'repeat_type', 'repeat_days', 'order_index', 'remind_at', 'color', 'category',
+      'is_starred', 'priority', 'repeat_type', 'repeat_days', 'order_index', 'remind_at', 'color', 'category',
       'is_habit', 'start_time', 'end_time', 'is_template', 'parent_id', 'skipped_dates',
       'rollover_source_id', 'completion_note', 'completed_at', 'created_at', 'updated_at']
     for (const col of required) {
@@ -154,6 +154,51 @@ describe('schema v3 (sync engine)', () => {
       // 5) schema_version 갱신 (현재 SCHEMA_VERSION으로)
       const ver = migDb.prepare("SELECT value FROM meta WHERE key='schema_version'").get().value
       expect(Number(ver)).toBe(SCHEMA_VERSION)
+    } finally {
+      migDb.close()
+      rmSync(migTmp, { recursive: true, force: true })
+    }
+  })
+})
+
+// ── v7 (다단계 우선순위) ──────────────────────────────────────
+describe('schema v7 (priority)', () => {
+  it('SCHEMA_VERSION >= 7', () => {
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(7)
+  })
+
+  it('priority 컬럼 기본값 0', () => {
+    db.prepare('INSERT INTO tasks (id, title, date) VALUES (?, ?, ?)').run('p0', '기본', '2026-05-17')
+    expect(db.prepare('SELECT priority FROM tasks WHERE id=?').get('p0').priority).toBe(0)
+  })
+
+  it('v6 → v7 마이그레이션: 기존 ★(is_starred=1)는 priority=3으로 승격', () => {
+    const migTmp = mkdtempSync(join(tmpdir(), 'orbit-mig7-'))
+    const migPath = join(migTmp, 'orbit.db')
+    // priority 컬럼이 없던 시절의 tasks 테이블 (v6 상당)
+    const raw = new Database(migPath)
+    raw.exec(`
+      CREATE TABLE tasks (
+        id TEXT PRIMARY KEY, user_id TEXT, title TEXT, memo TEXT, date TEXT, end_date TEXT,
+        is_completed INTEGER DEFAULT 0, is_in_progress INTEGER DEFAULT 0, is_starred INTEGER DEFAULT 0,
+        repeat_type TEXT, repeat_days TEXT, order_index INTEGER, remind_at TEXT, color TEXT, category TEXT,
+        is_habit INTEGER DEFAULT 0, weekly_goal INTEGER, start_time TEXT, end_time TEXT,
+        is_template INTEGER DEFAULT 0, parent_id TEXT, skipped_dates TEXT, rollover_source_id TEXT,
+        rolled_at TEXT, held_at TEXT, completion_note TEXT, completed_at TEXT, created_at TEXT, updated_at TEXT
+      );
+      CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+      INSERT INTO meta (key, value) VALUES ('schema_version', '6');
+      INSERT INTO tasks (id, title, date, is_starred) VALUES ('starred', '중요했던 일', '2026-05-17', 1);
+      INSERT INTO tasks (id, title, date, is_starred) VALUES ('plain', '보통 일', '2026-05-17', 0);
+    `)
+    raw.close()
+
+    const migDb = openDatabase(migPath)
+    try {
+      expect(migDb.prepare('SELECT priority FROM tasks WHERE id=?').get('starred').priority).toBe(3)
+      expect(migDb.prepare('SELECT priority FROM tasks WHERE id=?').get('plain').priority).toBe(0)
+      // ★는 미러로 남겨둔다 — 원격 동기화가 이 컬럼을 타고 나가기 때문.
+      expect(migDb.prepare('SELECT is_starred FROM tasks WHERE id=?').get('starred').is_starred).toBe(1)
     } finally {
       migDb.close()
       rmSync(migTmp, { recursive: true, force: true })

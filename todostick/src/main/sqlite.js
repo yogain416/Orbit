@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3'
 
-const SCHEMA_VERSION = 6
+const SCHEMA_VERSION = 8
 
 // v3 SCHEMA — 신규 DB는 이걸로 즉시 생성된다.
 // 기존 v1/v2 DB는 CREATE TABLE IF NOT EXISTS가 막아주고, applyMigrations()가 ALTER/재구성을 처리한다.
@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   is_completed INTEGER DEFAULT 0,
   is_in_progress INTEGER DEFAULT 0,
   is_starred INTEGER DEFAULT 0,
+  priority INTEGER DEFAULT 0,
   repeat_type TEXT DEFAULT 'none',
   repeat_days TEXT,
   order_index INTEGER DEFAULT 0,
@@ -50,6 +51,16 @@ CREATE TABLE IF NOT EXISTS categories (
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT
+);
+
+-- 색상 태그에 붙이는 사용자 지정 이름 (v8).
+-- color는 tasks.color와 같은 키워드('red'|'orange'|...). 라벨이 없는 색은 행이 없다.
+-- 로컬 전용 — Supabase엔 대응 테이블이 없어 sync 대상(TABLES)에 넣지 않는다.
+CREATE TABLE IF NOT EXISTS color_labels (
+  user_id TEXT,
+  color TEXT NOT NULL,
+  label TEXT NOT NULL,
+  PRIMARY KEY (user_id, color)
 );
 
 CREATE TABLE IF NOT EXISTS see_memos (
@@ -168,6 +179,17 @@ function applyMigrations(db) {
   // v5→v6: 할일 보류 — tasks.held_at 컬럼 추가 (로컬 전용, sync 제외).
   if (!hasColumn(db, 'tasks', 'held_at')) {
     db.exec('ALTER TABLE tasks ADD COLUMN held_at TEXT')
+  }
+
+  // v6→v7: 다단계 우선순위 — tasks.priority 추가 (로컬 전용, sync 제외).
+  //   0=없음 1=낮음 2=보통 3=높음.
+  // 기존 ★(is_starred)는 2단계(중요/보통)짜리 우선순위였으므로 '높음'으로 승격 이관한다.
+  // is_starred 컬럼은 지우지 않고 priority===3의 미러로 계속 유지 —
+  // Supabase tasks 테이블엔 priority가 없어서, 최소한 '높음' 여부만이라도
+  // is_starred를 타고 기기 간 동기화되게 하려는 것. (database.js의 setPriority 참고)
+  if (!hasColumn(db, 'tasks', 'priority')) {
+    db.exec('ALTER TABLE tasks ADD COLUMN priority INTEGER DEFAULT 0')
+    db.exec('UPDATE tasks SET priority = 3 WHERE is_starred = 1')
   }
 
   // see_memos: 기존 PK가 (date)라면 (user_id, date)로 재구성

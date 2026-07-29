@@ -4,6 +4,7 @@ import { usePersistedState } from '../utils/storage'
 import { getHolidayName, getDayColorClass } from '../utils/holidays'
 import { DEFAULT_CATEGORIES } from '../utils/categories'
 import MorePopover, { TaskChip, sortChips } from '../components/MorePopover'
+import { taskPriority, PRIORITY_HIGH } from '../utils/priority'
 
 const DAY_NAMES = ['월', '화', '수', '목', '금', '토', '일']
 const WEEKDAY_KO = ['일', '월', '화', '수', '목', '금', '토']
@@ -46,6 +47,7 @@ export default function MonthView({ currentDate, onDateChange, onDateClick, onAd
   const [poolAddTitle, setPoolAddTitle] = useState('')
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [categories, setCategories] = useState(DEFAULT_CATEGORIES)
+  const [colorLabels, setColorLabels] = useState({})
   const [windowWidth, setWindowWidth] = useState(typeof window !== 'undefined' ? window.innerWidth : 1200)
   const [popoverDate, setPopoverDate] = useState(null)
   const year = currentDate.getFullYear()
@@ -53,6 +55,7 @@ export default function MonthView({ currentDate, onDateChange, onDateClick, onAd
 
   useEffect(() => {
     window.api.categories.get().then((cats) => { if (cats?.length) setCategories(cats) })
+    window.api.colorLabels.get().then((labels) => setColorLabels(labels || {}))
   }, [])
 
   useEffect(() => {
@@ -400,7 +403,8 @@ export default function MonthView({ currentDate, onDateChange, onDateClick, onAd
                       const holidayName = getHolidayName(dateStr)
 
                       const sortedTasks = gcalMode ? sortChips(tasks) : tasks
-                      const hasStarred = gcalMode && sortedTasks.some((t) => t.is_starred && !t.is_completed)
+                      // 셀 배경 강조 — '높음'이 하나라도 있는 날. (예전 ★ 기준의 후신)
+                      const hasStarred = gcalMode && sortedTasks.some((t) => !t.is_completed && taskPriority(t) === PRIORITY_HIGH)
 
                       const cellTitle = gcalMode && tasks.length > 0
                         ? `${holidayName ? holidayName + ' · ' : ''}일정 ${tasks.length}개 — 클릭해서 자세히 보기`
@@ -441,6 +445,7 @@ export default function MonthView({ currentDate, onDateChange, onDateClick, onAd
                                     key={task.id}
                                     task={task}
                                     categories={categories}
+                                    colorLabels={colorLabels}
                                     cellDate={dateStr}
                                     weekStart={toDateStr(weeksOfMonth[wIdx])}
                                     weekEnd={(() => {
@@ -511,6 +516,7 @@ export default function MonthView({ currentDate, onDateChange, onDateClick, onAd
               date={popoverDate}
               tasks={tasksByDate[popoverDate] || []}
               categories={categories}
+              colorLabels={colorLabels}
               onClose={() => setPopoverDate(null)}
               onEditTask={onEditTask}
               onAddTask={onAddTask}

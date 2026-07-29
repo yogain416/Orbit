@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('api', {
     toggle: (id, note) => ipcRenderer.invoke('tasks:toggle', id, note),
     setInProgress: (id, value) => ipcRenderer.invoke('tasks:setInProgress', id, value),
     setStarred: (id, value) => ipcRenderer.invoke('tasks:setStarred', id, value),
+    setPriority: (id, value) => ipcRenderer.invoke('tasks:setPriority', id, value),
     setOnHold: (id, value) => ipcRenderer.invoke('tasks:setOnHold', id, value),
     getHeld: () => ipcRenderer.invoke('tasks:getHeld'),
     returnFromHold: (id, toDate) => ipcRenderer.invoke('tasks:returnFromHold', id, toDate),
@@ -30,6 +31,10 @@ contextBridge.exposeInMainWorld('api', {
     onNotify: (cb) => ipcRenderer.on('reminder:notify', cb),
     offNotify: (cb) => ipcRenderer.removeListener('reminder:notify', cb),
     test: () => ipcRenderer.invoke('reminder:test'),
+  },
+  colorLabels: {
+    get: () => ipcRenderer.invoke('colorLabels:get'),
+    set: (labels) => ipcRenderer.invoke('colorLabels:set', labels)
   },
   categories: {
     get: () => ipcRenderer.invoke('categories:get'),

@@ -504,6 +504,14 @@ ipcMain.handle('tasks:setStarred', (_, id, value) => {
   triggerSyncFlush()
   return result
 })
+ipcMain.handle('tasks:setPriority', (_, id, value) => {
+  const result = db.setPriority(id, value)
+  // 우선순위는 목록 정렬을 바꾸므로 두 창 모두 갱신해야 순서가 어긋나지 않는다.
+  mainWindow?.webContents.send('tasks:refresh')
+  stickerWindow?.webContents.send('tasks:refresh')
+  triggerSyncFlush()
+  return result
+})
 ipcMain.handle('tasks:setOnHold', (_, id, value) => {
   const result = db.setOnHold(id, value)
   mainWindow?.webContents.send('tasks:refresh')
@@ -559,6 +567,14 @@ ipcMain.handle('tasks:deleteAndFuture', (_, id, fromDate) => {
 ipcMain.handle('tasks:getCompleted', (_, filters) => db.getCompletedTasks(filters))
 
 // IPC: 카테고리 관리
+ipcMain.handle('colorLabels:get', () => db.getColorLabels())
+ipcMain.handle('colorLabels:set', (_, labels) => {
+  const result = db.setColorLabels(labels)
+  // 이름이 바뀌면 목록의 pill 텍스트가 달라지므로 두 창 모두 다시 그린다.
+  mainWindow?.webContents.send('tasks:refresh')
+  stickerWindow?.webContents.send('tasks:refresh')
+  return result
+})
 ipcMain.handle('categories:get', () => db.getCategories())
 ipcMain.handle('categories:set', (_, categories) => {
   const result = db.setCategories(categories)

@@ -19,6 +19,8 @@ const BACKOFF_MAX_MS = 30 * 60 * 1000 // 30분 상한
 const DEFAULT_INTERVAL_MS = 30_000
 const PUSH_BATCH_LIMIT = 100
 const PULL_BATCH_LIMIT = 500
+// database.js의 PRIORITY_STARRED와 같은 값 — is_starred가 미러하는 우선순위 단계.
+const PRIORITY_STARRED = 3
 
 // Supabase upsert 시 conflict target — 테이블별 PK 형태.
 function onConflictFor(table) {
@@ -116,9 +118,18 @@ function applyRemoteRow(db, table, remote) {
       return
     }
     const cols = remoteTaskToLocalCols(remote)
+    // priority는 원격에 없는 로컬 전용 컬럼이라 두 방향을 다르게 다룬다.
+    //  - 새 row(로컬에 없음): 원격의 is_starred로 초기값을 세운다. 안 그러면 다른 PC에서
+    //    ★로 만든 할일이 이 PC에선 우선순위 '없음'으로 내려앉는다.
+    //  - 기존 row: UPDATE 대상에서 제외해 이 PC에서 정한 세부 단계(낮음/보통)를 보존한다.
+    //    원격은 '높음이냐 아니냐'밖에 모르므로 덮어쓰게 두면 정보가 소실된다.
+    if (!local) cols.priority = remote.is_starred ? PRIORITY_STARRED : 0
     const keys = Object.keys(cols)
     const placeholders = keys.map(() => '?').join(',')
-    const updateClause = keys.filter((k) => k !== 'id').map((k) => `${k}=excluded.${k}`).join(',')
+    const updateClause = keys
+      .filter((k) => k !== 'id' && k !== 'priority')
+      .map((k) => `${k}=excluded.${k}`)
+      .join(',')
     db.prepare(
       `INSERT INTO tasks (${keys.join(',')}) VALUES (${placeholders})
        ON CONFLICT(id) DO UPDATE SET ${updateClause}`
@@ -219,6 +230,8 @@ async function pushOneRow(client, db, row) {
       if (row.table_name === 'tasks' && payload) {
         if ('weekly_goal' in payload) delete payload.weekly_goal
         if ('held_at' in payload) delete payload.held_at
+        // priority는 로컬 전용 — 원격엔 is_starred(=priority 3의 미러)만 올라간다.
+        if ('priority' in payload) delete payload.priority
       }
       const onConflict = onConflictFor(row.table_name)
       const { error } = await client
