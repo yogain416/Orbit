@@ -1,17 +1,13 @@
 import { useState, useEffect } from 'react'
 import { getTodayStr } from '../utils/date'
 import { DEFAULT_CATEGORIES, categoryStyle, catPillClass } from '../utils/categories'
+import { PRIORITY_LEVELS, PRIORITY_NONE, taskPriority } from '../utils/priority'
+import { TAG_COLORS, colorTagName, colorTagTitle } from '../utils/colorTags'
+import { PriorityMeter } from './PriorityBadge'
 import RichMemoEditor from './RichMemoEditor'
 
-const COLORS = [
-  { value: null, bg: 'bg-slate-200', label: '없음' },
-  { value: 'red', bg: 'bg-red-400', label: '빨강' },
-  { value: 'orange', bg: 'bg-orange-400', label: '주황' },
-  { value: 'yellow', bg: 'bg-yellow-400', label: '노랑' },
-  { value: 'green', bg: 'bg-green-400', label: '초록' },
-  { value: 'blue', bg: 'bg-blue-400', label: '파랑' },
-  { value: 'purple', bg: 'bg-purple-400', label: '보라' },
-]
+// 색 목록은 utils/colorTags.js가 단일 출처 — 앞에 '없음'만 붙여 쓴다.
+const COLORS = [{ value: null, bg: 'bg-slate-200', fallback: '없음' }, ...TAG_COLORS]
 
 const REPEAT_OPTIONS = [
   { value: 'none', label: '없음' },
@@ -48,17 +44,20 @@ export default function TaskModal({ task, defaultDate, timeDefaults, onClose }) 
   const [isHabit, setIsHabit] = useState(!!task?.is_habit)
   const [remindAt, setRemindAt] = useState(task?.remind_at || '')
   const [color, setColor] = useState(task?.color || null)
+  const [priority, setPriority] = useState(taskPriority(task))
   const [category, setCategory] = useState(task?.category || null)
   const [startTime, setStartTime] = useState(task?.start_time || timeDefaults?.start_time || '')
   const [endTime, setEndTime] = useState(task?.end_time || timeDefaults?.end_time || '')
   const [completionNote, setCompletionNote] = useState(task?.completion_note || '')
   const [saving, setSaving] = useState(false)
   const [categories, setCategories] = useState(DEFAULT_CATEGORIES)
+  const [colorLabels, setColorLabels] = useState({})
 
   useEffect(() => {
     window.api.categories.get().then((cats) => {
       if (cats.length) setCategories(cats)
     })
+    window.api.colorLabels.get().then((labels) => setColorLabels(labels || {}))
   }, [])
 
   const isEdit = !!task
@@ -79,6 +78,7 @@ export default function TaskModal({ task, defaultDate, timeDefaults, onClose }) 
       start_time: startTime || null,
       end_time: endTime || null,
       color: color || null,
+      priority,
       category: category || null,
       is_habit: repeatType !== 'none' ? isHabit : false,
       ...(isEdit && task.is_completed ? { completion_note: completionNote.trim() || null } : {})
@@ -251,6 +251,39 @@ export default function TaskModal({ task, defaultDate, timeDefaults, onClose }) 
             </div>
           </div>
 
+          {/* 우선순위 */}
+          <div>
+            <label className="text-xs font-medium text-gray-500 dark:text-slate-400 mb-2 block">우선순위</label>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setPriority(PRIORITY_NONE)}
+                className={`flex-shrink-0 px-3 py-1 rounded-full text-xs font-medium transition-all border ${
+                  priority === PRIORITY_NONE
+                    ? 'bg-slate-200 dark:bg-slate-600 text-slate-700 dark:text-slate-200 border-slate-400 dark:border-slate-500 ring-2 ring-offset-1 ring-indigo-400'
+                    : 'bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-400 border-transparent opacity-60 hover:opacity-100'
+                }`}
+              >
+                없음
+              </button>
+              {PRIORITY_LEVELS.map((lv) => (
+                <button
+                  key={lv.value}
+                  type="button"
+                  onClick={() => setPriority(lv.value)}
+                  className={`flex-shrink-0 inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium transition-all border border-transparent ${lv.pill} ${
+                    priority === lv.value
+                      ? 'ring-2 ring-offset-1 ring-indigo-400'
+                      : 'opacity-70 hover:opacity-100'
+                  }`}
+                >
+                  <PriorityMeter value={lv.value} />
+                  {lv.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           {/* 색상 태그 */}
           <div>
             <label className="text-xs font-medium text-gray-500 dark:text-slate-400 mb-2 block">색상 태그</label>
@@ -260,7 +293,7 @@ export default function TaskModal({ task, defaultDate, timeDefaults, onClose }) 
                   key={String(c.value)}
                   type="button"
                   onClick={() => setColor(c.value)}
-                  title={c.label}
+                  title={c.value ? colorTagTitle(c.value, colorLabels) : '없음'}
                   className={`w-7 h-7 rounded-full ${c.bg} transition-all ${
                     color === c.value
                       ? 'ring-2 ring-offset-2 ring-indigo-400 scale-110'
@@ -269,6 +302,14 @@ export default function TaskModal({ task, defaultDate, timeDefaults, onClose }) 
                 />
               ))}
             </div>
+            {/* 선택한 색에 이름이 있으면 뭘 고른 건지 글자로 확인시켜준다. */}
+            <p className="text-xs text-gray-400 dark:text-slate-500 mt-2">
+              {color
+                ? colorTagName(color, colorLabels)
+                  ? `“${colorTagName(color, colorLabels)}”`
+                  : `${colorTagTitle(color, colorLabels)} — 설정 → 분류에서 이름을 붙일 수 있습니다`
+                : '선택 안 함'}
+            </p>
           </div>
 
           {/* 반복 */}

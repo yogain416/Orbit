@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { DEFAULT_CATEGORIES, PALETTE, categoryStyle } from '../utils/categories'
 import { getStoredTheme, setTheme } from '../utils/theme'
+import { TAG_COLORS } from '../utils/colorTags'
 
 const THEME_CHOICES = [
   { value: 'light', label: '라이트', icon: '☀️' },
@@ -153,6 +154,54 @@ function ShortcutsTab({ onClose }) {
   )
 }
 
+// 색상 태그 이름 — 색 6개에 각각 사용자 지정 이름을 붙인다.
+// 비워두면 이름 없는 상태(= 예전처럼 색 띠만)로 돌아간다. 저장은 blur/Enter 시.
+function ColorLabelsSection() {
+  const [labels, setLabels] = useState({})
+  const [saved, setSaved] = useState(false)
+
+  useEffect(() => {
+    window.api.colorLabels.get().then((map) => setLabels(map || {}))
+  }, [])
+
+  const commit = async (next) => {
+    const result = await window.api.colorLabels.set(next)
+    setLabels(result || {})
+    setSaved(true)
+    setTimeout(() => setSaved(false), 1200)
+  }
+
+  return (
+    <div className="mt-2 pt-4 border-t border-gray-100 dark:border-slate-700 flex flex-col gap-3">
+      <div className="flex items-center justify-between">
+        <p className="text-xs font-medium text-gray-500 dark:text-slate-400">색상 태그 이름</p>
+        {saved && <p className="text-xs text-emerald-500 dark:text-emerald-400">저장됨</p>}
+      </div>
+      <p className="text-xs text-gray-400 dark:text-slate-500 -mt-1.5">
+        이름을 붙이면 할 일 목록에 색과 함께 글자로 표시됩니다. 비워두면 색 띠만 보입니다.
+      </p>
+
+      <div className="flex flex-col gap-1.5">
+        {TAG_COLORS.map((c) => (
+          <div key={c.value} className="flex items-center gap-2">
+            <span className={`w-3 h-3 rounded-full flex-shrink-0 ${c.bg}`} />
+            <input
+              type="text"
+              value={labels[c.value] || ''}
+              onChange={(e) => setLabels({ ...labels, [c.value]: e.target.value })}
+              onBlur={() => commit(labels)}
+              onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }}
+              placeholder={`${c.fallback} — 이름 없음`}
+              maxLength={12}
+              className="flex-1 min-w-0 border border-gray-200 dark:border-slate-600 rounded-lg px-3 py-1.5 text-sm outline-none focus:border-indigo-400 bg-white dark:bg-slate-700 dark:text-slate-100 dark:placeholder-slate-500"
+            />
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 function CategoriesTab({ onClose }) {
   const [categories, setCategories] = useState([])
   const [newLabel, setNewLabel] = useState('')
@@ -268,6 +317,8 @@ function CategoriesTab({ onClose }) {
             <span>{categories.length >= 10 ? '최대 10개까지 가능합니다' : '새 카테고리 추가'}</span>
           </button>
         )}
+
+        <ColorLabelsSection />
       </div>
 
       <div className="flex justify-end px-6 py-4 border-t border-gray-100 dark:border-slate-700">

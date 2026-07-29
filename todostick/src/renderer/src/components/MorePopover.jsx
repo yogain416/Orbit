@@ -1,8 +1,11 @@
 import { getCategoryById } from '../utils/categories'
+import { taskPriority, priorityLabel, PRIORITY_NONE, PRIORITY_HIGH } from '../utils/priority'
+import { getTagColor, colorTagTitle } from '../utils/colorTags'
+import { PriorityMeter } from './PriorityBadge'
 
 const WEEKDAY_KO = ['일', '월', '화', '수', '목', '금', '토']
 
-// 칩 정렬: 진행중(0순위) → 다일이벤트 → ★ → 시간 → 일반 → 완료(맨 아래)
+// 칩 정렬: 진행중(0순위) → 다일이벤트 → 우선순위 → 시간 → 일반 → 완료(맨 아래)
 export function sortChips(tasks) {
   return tasks.slice().sort((a, b) => {
     if (!!a.is_completed !== !!b.is_completed) return a.is_completed ? 1 : -1
@@ -14,7 +17,8 @@ export function sortChips(tasks) {
     const bMulti = !!b.end_date
     if (aMulti !== bMulti) return aMulti ? -1 : 1
     if (aMulti && bMulti) return a.date.localeCompare(b.date)
-    if (!!a.is_starred !== !!b.is_starred) return a.is_starred ? -1 : 1
+    const pri = taskPriority(b) - taskPriority(a)
+    if (pri) return pri
     const aHasTime = !!a.start_time
     const bHasTime = !!b.start_time
     if (aHasTime !== bHasTime) return aHasTime ? -1 : 1
@@ -32,18 +36,44 @@ function HoverTip({ children }) {
   )
 }
 
-export function TaskChip({ task, categories, onClick, onContextMenu, cellDate, weekStart, weekEnd }) {
+// 칩 왼쪽 표식 — 색상 태그 바 + 우선순위 게이지.
+// 칩이 좁아서 이름을 글자로 못 넣는 대신, 여기서 두 축을 아주 얇게 보여주고
+// 나머지 설명은 호버 툴팁(chipTitle)이 맡는다.
+function ChipLead({ tagHex, priority }) {
+  if (!tagHex && !priority) return null
+  return (
+    <>
+      {tagHex && (
+        <span className="w-1 h-3 rounded-sm flex-shrink-0" style={{ backgroundColor: tagHex }} />
+      )}
+      {priority > PRIORITY_NONE && (
+        <PriorityMeter value={priority} className="scale-75 flex-shrink-0 -mx-0.5" />
+      )}
+    </>
+  )
+}
+
+export function TaskChip({ task, categories, colorLabels, onClick, onContextMenu, cellDate, weekStart, weekEnd }) {
   const cat = task.category ? getCategoryById(task.category, categories) : null
   const color = cat?.color || '#94A3B8'
   const isCompleted = !!task.is_completed
   const hasTime = !!task.start_time
-  const isStarred = !!task.is_starred && !isCompleted
+  const priority = isCompleted ? PRIORITY_NONE : taskPriority(task)
+  const isHigh = priority === PRIORITY_HIGH
   const isMultiDay = !!task.end_date
-  const fullTitle = isMultiDay
+  const tagColor = task.color ? getTagColor(task.color) : null
+  const tagHex = tagColor?.hex || null
+  const baseTitle = isMultiDay
     ? `${task.title} (${task.date} ~ ${task.end_date})`
     : hasTime
     ? `${task.start_time} ${task.title}`
     : task.title
+  // 좁은 칩에서 못 보여준 정보를 툴팁으로 보충한다.
+  const meta = []
+  if (priority > PRIORITY_NONE) meta.push(`우선순위 ${priorityLabel(priority)}`)
+  const tagText = colorTagTitle(task.color, colorLabels)
+  if (tagText) meta.push(tagText)
+  const fullTitle = meta.length ? `${baseTitle} · ${meta.join(' · ')}` : baseTitle
 
   if (isMultiDay && cellDate) {
     const isStart = task.date === cellDate || (weekStart && task.date < weekStart && cellDate === weekStart)
@@ -58,6 +88,7 @@ export function TaskChip({ task, categories, onClick, onContextMenu, cellDate, w
           className={`flex items-center gap-1 px-1 py-0.5 text-left transition-opacity ${radiusClass} ${isCompleted ? 'opacity-50' : 'hover:opacity-90'} min-w-0 w-full`}
           style={{ backgroundColor: color }}
         >
+          <ChipLead tagHex={tagHex} priority={priority} />
           <span className={`text-[11px] truncate text-white font-medium ${isCompleted ? 'line-through' : ''}`}>
             {task.title}
           </span>
@@ -67,7 +98,8 @@ export function TaskChip({ task, categories, onClick, onContextMenu, cellDate, w
     )
   }
 
-  if (isStarred) {
+  // 우선순위 '높음'은 칩 자체를 노랗게 — 예전 ★ 칩이 하던 강조를 그대로 물려받았다.
+  if (isHigh) {
     return (
       <div className="relative group/chip min-w-0">
         <button
@@ -76,7 +108,7 @@ export function TaskChip({ task, categories, onClick, onContextMenu, cellDate, w
           title={fullTitle}
           className="flex items-center gap-1 rounded px-1 py-0.5 text-left bg-yellow-100 dark:bg-yellow-500/15 hover:bg-yellow-200 dark:hover:bg-yellow-500/25 transition-colors min-w-0 w-full"
         >
-          <span className="text-yellow-600 dark:text-yellow-300 text-[10px] flex-shrink-0">★</span>
+          <ChipLead tagHex={tagHex} priority={priority} />
           {hasTime && <span className="text-[10px] text-yellow-700 dark:text-yellow-300 font-medium flex-shrink-0">{task.start_time}</span>}
           <span className="text-[11px] font-medium text-yellow-900 dark:text-yellow-200 truncate">{task.title}</span>
         </button>
@@ -94,6 +126,7 @@ export function TaskChip({ task, categories, onClick, onContextMenu, cellDate, w
           title={fullTitle}
           className={`flex items-center gap-1 rounded px-1 py-0.5 text-left hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors min-w-0 w-full ${isCompleted ? 'opacity-50' : ''}`}
         >
+          <ChipLead tagHex={tagHex} priority={priority} />
           <span className="w-0.5 h-3 rounded-sm flex-shrink-0" style={{ backgroundColor: color }} />
           <span className={`text-[10px] font-medium flex-shrink-0 ${isCompleted ? 'line-through text-slate-400 dark:text-slate-500' : 'text-slate-600 dark:text-slate-300'}`}>
             {task.start_time}
@@ -114,6 +147,7 @@ export function TaskChip({ task, categories, onClick, onContextMenu, cellDate, w
         title={fullTitle}
         className={`flex items-center gap-1 rounded px-1 py-0.5 text-left hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors min-w-0 w-full ${isCompleted ? 'opacity-50' : ''}`}
       >
+        <ChipLead tagHex={tagHex} priority={priority} />
         <span className="w-1.5 h-1.5 rounded-full flex-shrink-0" style={{ backgroundColor: color }} />
         <span className={`text-[11px] font-medium truncate ${isCompleted ? 'line-through text-slate-400 dark:text-slate-500' : 'text-slate-800 dark:text-slate-100'}`}>
           {task.title}
@@ -124,7 +158,7 @@ export function TaskChip({ task, categories, onClick, onContextMenu, cellDate, w
   )
 }
 
-export default function MorePopover({ date, tasks, categories, onClose, onEditTask, onAddTask, onDeleteTask }) {
+export default function MorePopover({ date, tasks, categories, colorLabels, onClose, onEditTask, onAddTask, onDeleteTask }) {
   const sorted = sortChips(tasks)
   const d = new Date(date + 'T00:00:00')
   const label = `${d.getMonth() + 1}월 ${d.getDate()}일 (${WEEKDAY_KO[d.getDay()]})`
@@ -145,6 +179,7 @@ export default function MorePopover({ date, tasks, categories, onClose, onEditTa
                 <TaskChip
                   task={task}
                   categories={categories}
+                  colorLabels={colorLabels}
                   onClick={() => { onEditTask && onEditTask(task); onClose() }}
                 />
               </div>

@@ -4,17 +4,16 @@ import { DEFAULT_CATEGORIES, getCategoryById, categoryStyle } from '../utils/cat
 import MarkdownView from '../components/MarkdownView'
 import RolloverPickerModal from '../components/RolloverPickerModal'
 import { getHolidayName, getDayColorClass } from '../utils/holidays'
+import { PriorityMeter, PriorityPill } from '../components/PriorityBadge'
+import { colorTagName, getTagColor } from '../utils/colorTags'
+import { taskPriority, nextPriority, priorityLabel, prioritySortGroup, PRIORITY_NONE, PRIORITY_HIGH } from '../utils/priority'
 
 const ROLLOVER_PROMPT_KEY = 'rolloverPromptDismissedOn'
 
-// 목록 정렬 그룹 — 0:진행중 1:★중요 2:일반 3:완료(하단).
+// 목록 정렬 그룹 — 진행중 → 높음 → 보통 → 낮음 → 없음 → 완료(하단).
 // main의 sortDayTasks(=스티커 창이 쓰는 순서)와 같은 기준이라 두 창의 순서가 어긋나지 않는다.
 // 수동 순서(order_index)는 같은 그룹 안에서만 의미가 있다.
-function sortGroup(task) {
-  if (task.is_completed) return 3
-  if (task.is_in_progress) return 0
-  return task.is_starred ? 1 : 2
-}
+const sortGroup = prioritySortGroup
 
 export default function DayView({ currentDate, onDateChange, onAddTask, onEditTask }) {
   const [tasks, setTasks] = useState([])
@@ -26,10 +25,12 @@ export default function DayView({ currentDate, onDateChange, onAddTask, onEditTa
   const [deleteConfirm, setDeleteConfirm] = useState(null)
   const [completionNoteTask, setCompletionNoteTask] = useState(null)
   const [categories, setCategories] = useState(DEFAULT_CATEGORIES)
+  const [colorLabels, setColorLabels] = useState({})
   const [rolloverCandidates, setRolloverCandidates] = useState(null)
 
   useEffect(() => {
     window.api.categories.get().then((cats) => { if (cats.length) setCategories(cats) })
+    window.api.colorLabels.get().then((labels) => setColorLabels(labels || {}))
   }, [])
 
   const dateStr = toDateStr(currentDate)
@@ -111,8 +112,9 @@ export default function DayView({ currentDate, onDateChange, onAddTask, onEditTa
     load()
   }, [load])
 
-  const handleToggleStarred = useCallback(async (task) => {
-    await window.api.tasks.setStarred(task.id, !task.is_starred)
+  // 우선순위 한 단계 순환 — 없음 → 높음 → 보통 → 낮음 → 없음.
+  const handleCyclePriority = useCallback(async (task) => {
+    await window.api.tasks.setPriority(task.id, nextPriority(taskPriority(task)))
     window.api.tasks.notifyChanged()
     load()
   }, [load])
@@ -332,9 +334,10 @@ export default function DayView({ currentDate, onDateChange, onAddTask, onEditTa
                 key={task.id}
                 task={task}
                 categories={categories}
+                colorLabels={colorLabels}
                 onToggle={handleToggle}
                 onToggleInProgress={handleToggleInProgress}
-                onToggleStarred={handleToggleStarred}
+                onCyclePriority={handleCyclePriority}
                 onHold={handleHold}
                 onEdit={onEditTask}
                 onDelete={handleDelete}
@@ -473,18 +476,23 @@ function EmptyState({ onAdd, isToday }) {
   )
 }
 
+// 색상 태그 = 카드 왼쪽 4px 테두리.
+// `!`(important) 필수 — 카드의 다크 테두리 `dark:border-slate-700`이
+// `.dark\:border-slate-700:is(.dark *)`로 컴파일돼 specificity가 (0,2,0)이라
+// (0,1,0)인 `.border-l-red-400`을 이겨버린다. 그래서 다크에선 색상 태그가
+// slate-700로 덮여 카드 배경에 묻혀 안 보였다.
 const COLOR_BORDER = {
-  red: 'border-l-red-400',
-  orange: 'border-l-orange-400',
-  yellow: 'border-l-yellow-400',
-  green: 'border-l-green-400',
-  blue: 'border-l-blue-400',
-  purple: 'border-l-purple-400',
+  red: '!border-l-red-400',
+  orange: '!border-l-orange-400',
+  yellow: '!border-l-yellow-400',
+  green: '!border-l-green-400',
+  blue: '!border-l-blue-400',
+  purple: '!border-l-purple-400',
 }
 
 const REPEAT_KO = { daily: '매일', weekly: '매주', monthly: '매월', yearly: '매년' }
 
-const TaskCard = memo(function TaskCard({ task, categories, onToggle, onToggleInProgress, onToggleStarred, onHold, onEdit, onDelete, isExpanded, onExpand, isDragging, isDragOver, onDragStart, onDragOver, onDrop, onDragEnd, onMove, onMoveTop, canMoveUp, canMoveDown }) {
+const TaskCard = memo(function TaskCard({ task, categories, colorLabels, onToggle, onToggleInProgress, onCyclePriority, onHold, onEdit, onDelete, isExpanded, onExpand, isDragging, isDragOver, onDragStart, onDragOver, onDrop, onDragEnd, onMove, onMoveTop, canMoveUp, canMoveDown }) {
   const today = getTodayStr()
   // 카드 전체가 draggable이면 제목 클릭·텍스트 선택까지 드래그로 먹히므로,
   // ⠿ 핸들을 누르고 있는 동안에만 드래그를 허용한다.
@@ -494,7 +502,12 @@ const TaskCard = memo(function TaskCard({ task, categories, onToggle, onToggleIn
   const isRepeat = task.parent_id || task.is_template
   const colorBorder = task.color ? COLOR_BORDER[task.color] : null
   const catInfo = task.category ? getCategoryById(task.category, categories) : null
-  const isStarred = !!task.is_starred && !task.is_completed
+  // 색상 태그에 이름이 붙어 있으면 색 띠에 더해 글자로도 보여준다.
+  const tagName = colorTagName(task.color, colorLabels)
+  const tagColor = tagName ? getTagColor(task.color) : null
+  const priority = task.is_completed ? PRIORITY_NONE : taskPriority(task)
+  // 카드 강조(노란 링)는 '높음'에만 — 예전 ★ 강조를 그대로 물려받은 자리다.
+  const isStarred = priority === PRIORITY_HIGH
 
   return (
     <div
@@ -563,18 +576,14 @@ const TaskCard = memo(function TaskCard({ task, categories, onToggle, onToggleIn
           </button>
         )}
 
-        {/* 우선순위(별표) 토글 — 완료된 task에는 숨김 */}
+        {/* 우선순위 순환 토글 — 완료된 task에는 숨김 */}
         {!task.is_completed && (
           <button
-            onClick={() => onToggleStarred(task)}
-            title={task.is_starred ? '중요 해제' : '오늘 중요로 표시 — 목록 상단 고정'}
-            className={`mt-0.5 w-5 h-5 rounded-md flex items-center justify-center flex-shrink-0 text-sm leading-none transition-all ${
-              task.is_starred
-                ? 'text-yellow-500 hover:text-yellow-600'
-                : 'text-slate-300 dark:text-slate-500 hover:text-yellow-400'
-            }`}
+            onClick={() => onCyclePriority(task)}
+            title={`우선순위: ${priorityLabel(priority)} — 클릭하면 ${priorityLabel(nextPriority(priority))}`}
+            className="mt-0.5 w-5 h-5 rounded-md flex items-center justify-center flex-shrink-0 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
           >
-            {task.is_starred ? '★' : '☆'}
+            <PriorityMeter value={priority} />
           </button>
         )}
 
@@ -589,6 +598,15 @@ const TaskCard = memo(function TaskCard({ task, categories, onToggle, onToggleIn
             )}
             {isOverdue && <span className="ml-1.5 text-xs text-red-400 font-normal">기한 초과</span>}
             {isRepeat && <span className="ml-1.5 text-xs text-indigo-400 font-normal">🔁</span>}
+            <PriorityPill value={priority} className="ml-1.5" />
+            {tagColor && (
+              <span
+                style={categoryStyle(tagColor.hex)}
+                className="cat-pill ml-1.5 text-xs px-1.5 py-0.5 rounded-full font-normal"
+              >
+                {tagName}
+              </span>
+            )}
             {catInfo && (
               <span
                 style={categoryStyle(catInfo.color)}
@@ -608,7 +626,7 @@ const TaskCard = memo(function TaskCard({ task, categories, onToggle, onToggleIn
 
         {/* 액션 버튼 */}
         <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0">
-          {/* 순서 이동 — 드래그가 어려울 때 쓰는 대체 수단. ★/일반/완료 그룹 안에서만 이동한다. */}
+          {/* 순서 이동 — 드래그가 어려울 때 쓰는 대체 수단. 같은 우선순위 그룹 안에서만 이동한다. */}
           {!task.is_completed && (
             <div className="flex items-center">
               <button

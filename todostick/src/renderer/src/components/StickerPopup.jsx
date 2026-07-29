@@ -1,6 +1,9 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { getTodayStr } from '../utils/date'
 import RichMemoEditor from './RichMemoEditor'
+import { PriorityMeter } from './PriorityBadge'
+import { taskPriority, nextPriority, priorityLabel, PRIORITY_NONE, PRIORITY_HIGH } from '../utils/priority'
+import { colorTagTitle } from '../utils/colorTags'
 
 const STICKER_W = 280
 const STICKER_H_FULL = 360
@@ -31,6 +34,7 @@ const TAB_TITLES = {
 
 export default function StickerPopup() {
   const [tasks, setTasks] = useState([])
+  const [colorLabels, setColorLabels] = useState({})
   const [collapsed, setCollapsed] = useState(false)
   const [toast, setToast] = useState(null)
   const [showQuickAdd, setShowQuickAdd] = useState(false)
@@ -131,6 +135,10 @@ export default function StickerPopup() {
   }, [today])
 
   useEffect(() => { load() }, [load])
+
+  useEffect(() => {
+    window.api.colorLabels.get().then((map) => setColorLabels(map || {}))
+  }, [])
 
   useEffect(() => {
     if (activeTab === 'memo') loadMemo()
@@ -241,8 +249,8 @@ export default function StickerPopup() {
     load()
   }
 
-  const handleToggleStarred = async (task) => {
-    await window.api.tasks.setStarred(task.id, !task.is_starred)
+  const handleCyclePriority = async (task) => {
+    await window.api.tasks.setPriority(task.id, nextPriority(taskPriority(task)))
     window.api.tasks.notifyChanged()
     load()
   }
@@ -424,7 +432,8 @@ export default function StickerPopup() {
                       task={task}
                       onToggle={handleToggle}
                       onToggleInProgress={handleToggleInProgress}
-                      onToggleStarred={handleToggleStarred}
+                      colorLabels={colorLabels}
+                      onCyclePriority={handleCyclePriority}
                       onDelete={handleDelete}
                     />
                   ))
@@ -626,11 +635,12 @@ function StickerCompletionNote({ task, onConfirm, onClose }) {
   )
 }
 
-function StickerTask({ task, onToggle, onToggleInProgress, onToggleStarred, onDelete }) {
+function StickerTask({ task, colorLabels, onToggle, onToggleInProgress, onCyclePriority, onDelete }) {
   const isOverdue = !task.is_completed && task.date < new Date().toISOString().slice(0, 10)
   const colorDot = task.color ? STICKER_COLOR_DOT[task.color] : null
   const isInProgress = !!task.is_in_progress && !task.is_completed
-  const isStarred = !!task.is_starred && !task.is_completed
+  const priority = task.is_completed ? PRIORITY_NONE : taskPriority(task)
+  const isStarred = priority === PRIORITY_HIGH
 
   return (
     <div className={`flex items-center gap-1 px-2 py-1.5 rounded-lg group ${
@@ -644,8 +654,12 @@ function StickerTask({ task, onToggle, onToggleInProgress, onToggleStarred, onDe
         ? 'bg-red-100 dark:bg-red-500/20'
         : 'bg-white shadow-sm dark:bg-slate-700'
     }`}>
+      {/* 스티커는 폭이 좁아 이름을 pill로 못 붙인다 — 점에 툴팁으로만 단다. */}
       {colorDot && (
-        <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${colorDot}`} />
+        <span
+          title={colorTagTitle(task.color, colorLabels)}
+          className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${colorDot}`}
+        />
       )}
       <button
         onClick={() => onToggle(task)}
@@ -673,16 +687,14 @@ function StickerTask({ task, onToggle, onToggleInProgress, onToggleStarred, onDe
         </button>
       )}
 
-      {/* 별표 토글 — 완료된 task에는 숨김 */}
+      {/* 우선순위 순환 토글 — 완료된 task에는 숨김 */}
       {!task.is_completed && (
         <button
-          onClick={() => onToggleStarred(task)}
-          title={task.is_starred ? '중요 해제' : '오늘 중요로 표시 — 목록 상단 고정'}
-          className={`w-4 h-4 flex items-center justify-center flex-shrink-0 text-xs leading-none transition-colors ${
-            task.is_starred ? 'text-yellow-500 hover:text-yellow-600' : 'text-gray-300 hover:text-yellow-400'
-          }`}
+          onClick={() => onCyclePriority(task)}
+          title={`우선순위: ${priorityLabel(priority)} — 클릭하면 ${priorityLabel(nextPriority(priority))}`}
+          className="w-4 h-4 flex items-center justify-center flex-shrink-0 transition-colors"
         >
-          {task.is_starred ? '★' : '☆'}
+          <PriorityMeter value={priority} className="scale-75" />
         </button>
       )}
 

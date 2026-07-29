@@ -266,6 +266,70 @@ describe('database (SQLite-backed)', () => {
     expect(after.is_starred).toBe(true)
   })
 
+  // ── 다단계 우선순위 (v1.14.0) ────────────────────────────────
+  it('createTask → priority 기본값 0', () => {
+    const t = database.createTask({ title: 't', date: '2026-05-17' })
+    expect(t.priority).toBe(0)
+    expect(t.is_starred).toBe(false)
+  })
+
+  it('createTask({priority: 3}) → priority 저장 + is_starred 미러링', () => {
+    const t = database.createTask({ title: 't', date: '2026-05-17', priority: 3 })
+    expect(t.priority).toBe(3)
+    expect(t.is_starred).toBe(true)
+  })
+
+  it('setPriority → 단계 저장, is_starred는 3일 때만 true', () => {
+    const t = database.createTask({ title: 't', date: '2026-05-17' })
+    expect(database.setPriority(t.id, 1).priority).toBe(1)
+    expect(database.setPriority(t.id, 1).is_starred).toBe(false)
+    expect(database.setPriority(t.id, 2).is_starred).toBe(false)
+    const high = database.setPriority(t.id, 3)
+    expect(high.priority).toBe(3)
+    expect(high.is_starred).toBe(true)
+    const off = database.setPriority(t.id, 0)
+    expect(off.priority).toBe(0)
+    expect(off.is_starred).toBe(false)
+  })
+
+  it('setPriority → 범위 밖/비정수 입력은 0~3으로 clamp', () => {
+    const t = database.createTask({ title: 't', date: '2026-05-17' })
+    expect(database.setPriority(t.id, 99).priority).toBe(3)
+    expect(database.setPriority(t.id, -5).priority).toBe(0)
+    expect(database.setPriority(t.id, 'abc').priority).toBe(0)
+    expect(database.setPriority(t.id, null).priority).toBe(0)
+  })
+
+  it('setStarred → priority와 짝이 맞게 갱신 (켜면 3, 끄면 0)', () => {
+    const t = database.createTask({ title: 't', date: '2026-05-17' })
+    expect(database.setStarred(t.id, true).priority).toBe(3)
+    expect(database.setStarred(t.id, false).priority).toBe(0)
+  })
+
+  it('updateTask({priority}) → is_starred도 함께 맞춰진다', () => {
+    const t = database.createTask({ title: 't', date: '2026-05-17', priority: 3 })
+    const mid = database.updateTask(t.id, { priority: 2 })
+    expect(mid.priority).toBe(2)
+    expect(mid.is_starred).toBe(false)
+  })
+
+  it('getTasksByDate → 우선순위 높은 순으로 정렬 (진행중 아래, 완료 위)', () => {
+    const none = database.createTask({ title: '없음', date: '2026-05-17' })
+    const low = database.createTask({ title: '낮음', date: '2026-05-17', priority: 1 })
+    const high = database.createTask({ title: '높음', date: '2026-05-17', priority: 3 })
+    const mid = database.createTask({ title: '보통', date: '2026-05-17', priority: 2 })
+    const list = database.getTasksByDate('2026-05-17')
+    expect(list.map((t) => t.id)).toEqual([high.id, mid.id, low.id, none.id])
+  })
+
+  it('getTasksByDate → 진행중이 최고 우선순위보다도 위', () => {
+    const high = database.createTask({ title: '높음', date: '2026-05-17', priority: 3 })
+    const running = database.createTask({ title: '진행중', date: '2026-05-17' })
+    database.setInProgress(running.id, true)
+    const list = database.getTasksByDate('2026-05-17')
+    expect(list.map((t) => t.id)).toEqual([running.id, high.id])
+  })
+
   it('deleteTask → 행 삭제 + 반복 인스턴스면 template의 skipped_dates에 추가', () => {
     const inst = database.createTask({ title: '매일', date: '2026-05-15', repeat_type: 'daily' })
     // inst는 2026-05-15 인스턴스. 삭제 후 template skipped에 '2026-05-15' 추가됨.
@@ -409,6 +473,35 @@ describe('database (SQLite-backed)', () => {
     const cats = database.getCategories()
     expect(cats).toHaveLength(2)
     expect(cats.find((c) => c.id === 'work').label).toBe('업무')
+  })
+
+  // ── 색상 태그 이름 (v1.14.0) ─────────────────────────────────
+  it('getColorLabels → 기본값은 빈 map (이름 없음)', () => {
+    expect(database.getColorLabels()).toEqual({})
+  })
+
+  it('setColorLabels + getColorLabels round-trip', () => {
+    database.setColorLabels({ red: '긴급 대응', blue: '집중 필요' })
+    expect(database.getColorLabels()).toEqual({ red: '긴급 대응', blue: '집중 필요' })
+  })
+
+  it('setColorLabels → 빈 문자열/공백은 이름 없음으로 처리(행 삭제)', () => {
+    database.setColorLabels({ red: '긴급', blue: '집중' })
+    database.setColorLabels({ red: '', blue: '   ', green: '검토' })
+    expect(database.getColorLabels()).toEqual({ green: '검토' })
+  })
+
+  it('setColorLabels → 앞뒤 공백 제거 + 12자로 자름', () => {
+    database.setColorLabels({ red: '  급한 일  ', blue: '가'.repeat(30) })
+    const labels = database.getColorLabels()
+    expect(labels.red).toBe('급한 일')
+    expect(labels.blue).toHaveLength(12)
+  })
+
+  it('setColorLabels → 전체 교체 (이전 이름은 남지 않음)', () => {
+    database.setColorLabels({ red: '긴급' })
+    database.setColorLabels({ blue: '집중' })
+    expect(database.getColorLabels()).toEqual({ blue: '집중' })
   })
 
   it('setSetting + getSetting (string) round-trip', () => {

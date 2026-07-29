@@ -4,6 +4,9 @@ import { usePersistedState } from '../utils/storage'
 import { getHolidayName, getDayColorClass } from '../utils/holidays'
 import { DEFAULT_CATEGORIES } from '../utils/categories'
 import MorePopover, { sortChips } from '../components/MorePopover'
+import { PriorityMeter } from '../components/PriorityBadge'
+import { taskPriority, priorityLabel, PRIORITY_NONE } from '../utils/priority'
+import { colorTagTitle } from '../utils/colorTags'
 
 const DAY_NAMES = ['월', '화', '수', '목', '금', '토', '일']
 const WEEK_MAX_CHIPS = 5
@@ -35,6 +38,7 @@ export default function WeekView({ currentDate, onDateChange, onDateClick, onAdd
   const [dragOverDate, setDragOverDate] = useState(null)
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [categories, setCategories] = useState(DEFAULT_CATEGORIES)
+  const [colorLabels, setColorLabels] = useState({})
   const [popoverDate, setPopoverDate] = useState(null)
   // 접힌 요일 카드 — 날짜 문자열 array. 오늘은 자동 제외됨.
   const [collapsedDays, setCollapsedDays] = usePersistedState('weekview:collapsed-days', [])
@@ -42,6 +46,7 @@ export default function WeekView({ currentDate, onDateChange, onDateClick, onAdd
 
   useEffect(() => {
     window.api.categories.get().then((cats) => { if (cats?.length) setCategories(cats) })
+    window.api.colorLabels.get().then((labels) => setColorLabels(labels || {}))
   }, [])
 
   const weekPoolKey = `W:${start}`
@@ -389,28 +394,41 @@ export default function WeekView({ currentDate, onDateChange, onDateClick, onAdd
                     <>
                       {/* 할일 미리보기 */}
                       <div className="flex-1 p-1.5 flex flex-col gap-0.5">
-                        {sortChips(tasks).slice(0, WEEK_MAX_CHIPS).map((task) => (
+                        {sortChips(tasks).slice(0, WEEK_MAX_CHIPS).map((task) => {
+                          const priority = task.is_completed ? PRIORITY_NONE : taskPriority(task)
+                          const tagText = colorTagTitle(task.color, colorLabels)
+                          const chipMeta = []
+                          if (priority > PRIORITY_NONE) chipMeta.push(`우선순위 ${priorityLabel(priority)}`)
+                          if (tagText) chipMeta.push(tagText)
+                          const chipTip = `${task.title}${chipMeta.length ? ` · ${chipMeta.join(' · ')}` : ''}`
+                          return (
                           <div key={task.id} className="relative group/chip">
                             <div
                               draggable
                               onDragStart={(e) => handleTaskDragStart(e, task.id, dateStr)}
                               onClick={(e) => { e.stopPropagation(); onEditTask && onEditTask(task) }}
                               onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); handleDeleteScheduled(task) }}
-                              className={`text-xs px-1.5 py-0.5 rounded truncate border-l-2 cursor-pointer hover:bg-indigo-100 dark:hover:bg-indigo-500/20 active:opacity-50 ${
+                              className={`text-xs px-1.5 py-0.5 rounded border-l-2 cursor-pointer hover:bg-indigo-100 dark:hover:bg-indigo-500/20 active:opacity-50 flex items-center gap-1 min-w-0 ${
                                 task.is_completed
                                   ? 'bg-slate-100 dark:bg-slate-700 text-slate-400 dark:text-slate-500 line-through border-slate-300 dark:border-slate-600'
                                   : `bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 ${task.color ? TASK_COLOR_LEFT[task.color] : 'border-transparent'}`
                               }`}
-                              title={`${task.title} — 우클릭: 삭제`}
+                              title={`${chipTip} — 우클릭: 삭제`}
                             >
-                              {task.title.length > 7 ? task.title.slice(0, 7) + '…' : task.title}
+                              {priority > PRIORITY_NONE && (
+                                <PriorityMeter value={priority} className="scale-75 flex-shrink-0 -mx-0.5" />
+                              )}
+                              {/* 제목 자르기는 CSS truncate에 맡긴다 — 예전엔 여기서 7글자로 하드컷해서
+                                  창을 넓혀도 더 보이지 않았다. */}
+                              <span className="truncate min-w-0">{task.title}</span>
                             </div>
                             {/* 호버 즉시 표시 풀 제목 */}
                             <span className="invisible group-hover/chip:visible absolute z-50 left-0 -top-7 bg-slate-800 text-white text-[11px] rounded px-2 py-1 whitespace-nowrap shadow-lg pointer-events-none max-w-[280px] truncate">
-                              {task.title}
+                              {chipTip}
                             </span>
                           </div>
-                        ))}
+                          )
+                        })}
                         {tasks.length > WEEK_MAX_CHIPS && (
                           <button
                             onClick={(e) => { e.stopPropagation(); setPopoverDate(dateStr) }}
@@ -444,6 +462,7 @@ export default function WeekView({ currentDate, onDateChange, onDateClick, onAdd
               date={popoverDate}
               tasks={tasksByDate[popoverDate] || []}
               categories={categories}
+              colorLabels={colorLabels}
               onClose={() => setPopoverDate(null)}
               onEditTask={onEditTask}
               onAddTask={onAddTask}
