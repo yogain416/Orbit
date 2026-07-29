@@ -11,6 +11,18 @@
 - 핵심: PC↔Supabase에 더해 폰 Google 캘린더/Tasks와도 sync. **선택적 sync(opt-in)** 도입 — `tasks.sync_to_google` 컬럼으로 레코드별 토글, OFF 전환 시 Google에서 삭제
 - 상세: `docs/superpowers/plans/2026-05-20-orbit-plan-4-google-sync.md`
 
+## [1.14.0] - 2026-07-29 — 다단계 우선순위 + 색상 태그 이름
+
+### Added
+- 🎚 **다단계 우선순위 (없음/낮음/보통/높음)** — 그동안 중요도는 ★ 하나뿐이라 "중요한 것들 사이의 경중"을 구분할 수 없었다. 별표를 4단계로 승격하고, 카드의 ☆ 버튼을 3칸 막대 게이지 순환 버튼으로 교체(없음 → 높음 → 보통 → 낮음, 첫 클릭이 '높음'인 건 기존 ★ 손버릇 유지). 제목 옆에 `높음/보통/낮음` 텍스트 pill로 단계를 글자로도 못박는다. 정렬은 `진행중 → 높음 → 보통 → 낮음 → 없음 → 완료`로 통일(DayView·main `sortDayTasks`·`sortChips` 모두 같은 기준). `tasks.priority` 컬럼 · **스키마 v6→v7** · IPC `tasks:setPriority` · 신규 `utils/priority.js`, `PriorityBadge`.
+  - 기존 ★는 마이그레이션에서 '높음'으로 이관된다. `is_starred`는 `priority===3`의 미러로 유지 — Supabase `tasks`에 `priority` 컬럼이 없어, 최소한 '높음' 여부만이라도 이 컬럼을 타고 기기 간 동기화되게 하려는 것. **낮음·보통은 로컬 전용**(`weekly_goal`·`held_at`과 동일).
+- 🏷 **색상 태그에 이름 붙이기** — 색상 태그는 이름이 없어서 "파란색이 무슨 뜻이었더라"가 되는 게 진짜 문제였다. 설정 → 분류에서 색마다 이름을 지정하면 목록에 색 pill + 글자로 표시된다. 이름을 비우면 예전처럼 색 띠만 보여 기존 사용 방식을 깨지 않는다. `color_labels` 테이블(로컬 전용) · **스키마 v7→v8** · IPC `colorLabels:get/set` · 신규 `utils/colorTags.js`.
+
+### Fixed
+- 🌙 **다크모드에서 색상 태그가 안 보이던 문제** — 카드의 `dark:border-slate-700`이 Tailwind에서 `.dark\:border-slate-700:is(.dark *)`로 컴파일되며 specificity가 (0,2,0)이 되어, (0,1,0)인 `border-l-red-400`을 덮어버렸다. 라이트에선 같은 specificity라 색이 이겼기 때문에 다크에서만 증상이 났다. 색상 클래스에 `!`(important)를 붙여 해결.
+- 🗓 **주간 뷰 제목이 7글자에서 잘리던 문제** — 칩에 CSS `truncate`가 이미 걸려 있는데 그 위에 `title.slice(0, 7)` 하드컷이 얹혀 있어, 창을 아무리 넓혀도 7글자를 넘길 수 없었다. JS 자르기를 제거해 폭에 맞춰 표시된다.
+- 🗓 **월간 뷰에 색상 태그가 아예 표시되지 않던 문제** — 월간 칩(`TaskChip`)이 배경을 **카테고리 색**으로만 칠하고 `task.color`를 무시했다. 칩 왼쪽에 색상 태그 바를 추가하고, 주간·월간 칩 모두에 우선순위 게이지와 호버 툴팁(우선순위·색상 태그 이름)을 붙였다.
+
 ## [1.13.0] - 2026-07-27 — 전역 검색 + 메모 뷰 + 삭제 되돌리기
 
 ### Added
